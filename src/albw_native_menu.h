@@ -3061,7 +3061,7 @@ inline void DrawItemsTab(StarboardCtr::TitleOverlayCanvas& canvas, const MenuPal
 
         const float titleX = card.X + 26.0F * s + iconBox;
         const float titleW = card.X + card.W - 14.0F * s - titleX;
-        canvas.Text(TitleOverlayFont::Title, 21.0F * s, titleX, card.Y + 18.0F * s, palette.Accent, info.Name, titleW);
+        canvas.Text(TitleOverlayFont::Title, 25.0F * s, titleX, card.Y + 16.0F * s, palette.Accent, info.Name, titleW);
 
         if (info.Badge != AlbwItemBadge::None) {
             std::string_view badgeText = "Bottle";
@@ -3084,7 +3084,7 @@ inline void DrawItemsTab(StarboardCtr::TitleOverlayCanvas& canvas, const MenuPal
         canvas.FillRect({card.X + 16.0F * s, divY, card.W - 32.0F * s, 1.5F * s}, palette.PanelEdgeSoft);
         if (!info.Description.empty()) {
             const std::string desc = AlbwFormatBoundButtonTokens(info.Description, menu);
-            canvas.Text(TitleOverlayFont::Text, 17.0F * s, card.X + 16.0F * s, divY + 12.0F * s, palette.Text,
+            canvas.Text(TitleOverlayFont::Text, 22.5F * s, card.X + 16.0F * s, divY + 12.0F * s, palette.Text,
                         desc, card.W - 32.0F * s);
         }
     } else {
@@ -3257,7 +3257,7 @@ inline void DrawGearTab(StarboardCtr::TitleOverlayCanvas& canvas, const MenuPale
 
         const float titleY = preview.Y + preview.H + 16.0F * s;
         const std::string_view title = strings.GearText(selectedInfo.NameLabel, selectedInfo.FallbackName);
-        DrawCentredText(canvas, TitleOverlayFont::Title, 23.0F * s, card.X + card.W * 0.5F, titleY, palette.Accent,
+        DrawCentredText(canvas, TitleOverlayFont::Title, 26.5F * s, card.X + card.W * 0.5F, titleY - 2.0F * s, palette.Accent,
                         title);
 
         // Optional crisp status pill for counters / Great Spin / Rescued Sages.
@@ -3284,16 +3284,16 @@ inline void DrawGearTab(StarboardCtr::TitleOverlayCanvas& canvas, const MenuPale
             badgeCol = palette.BadgeBottle;
         }
         if (!badgeText.empty()) {
-            const float bw = canvas.MeasureText(TitleOverlayFont::Text, 14.0F * s, badgeText).W + 20.0F * s;
+            const float bw = canvas.MeasureText(TitleOverlayFont::Text, 16.5F * s, badgeText).W + 22.0F * s;
             const StarboardCtr::TitleOverlayRect pill{
                 std::round(card.X + (card.W - bw) * 0.5F),
-                titleY + 34.0F * s,
+                titleY + 36.0F * s,
                 bw,
-                24.0F * s,
+                26.0F * s,
             };
-            canvas.FillRect(pill, badgeCol, 12.0F * s);
-            canvas.StrokeRect(pill, palette.PanelEdgeSoft, 12.0F * s, 1.2F * s);
-            DrawCentredText(canvas, TitleOverlayFont::Text, 14.0F * s, pill.X + pill.W * 0.5F, pill.Y + 4.0F * s,
+            canvas.FillRect(pill, badgeCol, 13.0F * s);
+            canvas.StrokeRect(pill, palette.PanelEdgeSoft, 13.0F * s, 1.2F * s);
+            DrawCentredText(canvas, TitleOverlayFont::Text, 16.5F * s, pill.X + pill.W * 0.5F, pill.Y + 4.0F * s,
                             selectedInfo.ShowGreatSpinBadge ? palette.BarText : palette.Text, badgeText);
             divY = pill.Y + pill.H + 14.0F * s;
         }
@@ -3306,7 +3306,7 @@ inline void DrawGearTab(StarboardCtr::TitleOverlayCanvas& canvas, const MenuPale
                                    ? AlbwLocalizedStrings::FormatCount(rawDesc, snapshot.MaiamaisHeld)
                                    : std::string(rawDesc);
             desc = AlbwFormatBoundButtonTokens(desc, shared.Menu);
-            canvas.Text(TitleOverlayFont::Text, 17.5F * s, card.X + 18.0F * s, divY + 14.0F * s, palette.Text, desc,
+            canvas.Text(TitleOverlayFont::Text, 22.5F * s, card.X + 18.0F * s, divY + 14.0F * s, palette.Text, desc,
                         card.W - 36.0F * s);
         }
     } else {
