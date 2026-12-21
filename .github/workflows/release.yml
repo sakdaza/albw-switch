@@ -69,6 +69,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Sync forked starboard-ctr main
+        run: |
+          git -C deps/starboard-ctr fetch origin main
+          git -C deps/starboard-ctr checkout origin/main
+
       - name: Run ALBW hooks and cosmetics unit tests
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
