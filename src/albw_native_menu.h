@@ -3084,7 +3084,7 @@ inline void DrawItemsTab(StarboardCtr::TitleOverlayCanvas& canvas, const MenuPal
         canvas.FillRect({card.X + 16.0F * s, divY, card.W - 32.0F * s, 1.5F * s}, palette.PanelEdgeSoft);
         if (!info.Description.empty()) {
             const std::string desc = AlbwFormatBoundButtonTokens(info.Description, menu);
-            canvas.Text(TitleOverlayFont::Text, 22.5F * s, card.X + 16.0F * s, divY + 12.0F * s, palette.Text,
+            canvas.Text(TitleOverlayFont::Text, 21.0F * s, card.X + 16.0F * s, divY + 12.0F * s, palette.Text,
                         desc, card.W - 32.0F * s);
         }
     } else {
@@ -3306,7 +3306,7 @@ inline void DrawGearTab(StarboardCtr::TitleOverlayCanvas& canvas, const MenuPale
                                    ? AlbwLocalizedStrings::FormatCount(rawDesc, snapshot.MaiamaisHeld)
                                    : std::string(rawDesc);
             desc = AlbwFormatBoundButtonTokens(desc, shared.Menu);
-            canvas.Text(TitleOverlayFont::Text, 22.5F * s, card.X + 18.0F * s, divY + 14.0F * s, palette.Text, desc,
+            canvas.Text(TitleOverlayFont::Text, 21.0F * s, card.X + 18.0F * s, divY + 14.0F * s, palette.Text, desc,
                         card.W - 36.0F * s);
         }
     } else {
