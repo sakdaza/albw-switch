@@ -581,7 +581,7 @@ inline void DrawItemsTab(StarboardCtr::TitleOverlayCanvas& canvas, const MenuPal
         const float titleX = card.X + 26.0F * s + iconBox;
         const float titleW = std::max(60.0F * s, card.X + card.W - 14.0F * s - titleX);
         const float titleY = card.Y + 16.0F * s;
-        float titleSize = 21.0F * s;
+        float titleSize = 25.0F * s;
         const bool hasNewline = info.Name.find('\n') != std::string_view::npos;
         const float fullTitleW = canvas.MeasureText(TitleOverlayFont::Title, titleSize, info.Name).W;
         if (hasNewline || fullTitleW > titleW) {
@@ -629,7 +629,7 @@ inline void DrawItemsTab(StarboardCtr::TitleOverlayCanvas& canvas, const MenuPal
         canvas.FillRect({card.X + 16.0F * s, divY, card.W - 32.0F * s, 1.5F * s}, palette.PanelEdgeSoft);
         if (!info.Description.empty()) {
             const std::string desc = AlbwFormatBoundButtonTokens(info.Description, menu);
-            canvas.Text(TitleOverlayFont::Text, 17.0F * s, card.X + 16.0F * s, divY + 12.0F * s, palette.Text,
+            canvas.Text(TitleOverlayFont::Text, 21.0F * s, card.X + 16.0F * s, divY + 12.0F * s, palette.Text,
                         desc, card.W - 32.0F * s);
         }
     } else {
@@ -803,7 +803,7 @@ inline void DrawGearTab(StarboardCtr::TitleOverlayCanvas& canvas, const MenuPale
 
         const float titleY = preview.Y + preview.H + 16.0F * s;
         const std::string_view title = strings.GearText(selectedInfo.NameLabel, selectedInfo.FallbackName);
-        float gearTitleSz = 23.0F * s;
+        float gearTitleSz = 26.5F * s;
         const float gearTitleW = canvas.MeasureText(TitleOverlayFont::Title, gearTitleSz, title).W;
         const float maxGearTitleW = std::max(80.0F * s, card.W - 28.0F * s);
         if (gearTitleW > maxGearTitleW) {
@@ -867,7 +867,7 @@ inline void DrawGearTab(StarboardCtr::TitleOverlayCanvas& canvas, const MenuPale
                                    ? AlbwLocalizedStrings::FormatCount(rawDesc, snapshot.MaiamaisHeld)
                                    : std::string(rawDesc);
             desc = AlbwFormatBoundButtonTokens(desc, shared.Menu);
-            canvas.Text(TitleOverlayFont::Text, 17.5F * s, card.X + 18.0F * s, divY + 14.0F * s, palette.Text, desc,
+            canvas.Text(TitleOverlayFont::Text, 21.0F * s, card.X + 18.0F * s, divY + 14.0F * s, palette.Text, desc,
                         card.W - 36.0F * s);
         }
     } else {
