@@ -3928,6 +3928,16 @@ void TestAlbwTitleProfileUiPolish() {
                 ApproxEqual(heartRow1.TargetY, 9.0F) &&
                 heartRow1.DialogReaction == Sm3dlNativeGame::HudDialogReaction::HideOnAnyDialog,
             "Heart 1-row region must capture pulsing low-health golden halo and hide on dialogue");
+    // Stamina & Hearts (rules 0, 1, 3, 4, 11, 12) must NOT require lower-screen
+    // HUD presence so the first dim fade-in frame after a stage load (where upper
+    // HUD draws 1 frame before lower HUD restores Rupees/items) relocates cleanly
+    // to top-left with zero bottom-left flash, while SuppressDuringWideOverlay
+    // guards every non-gameplay wide overlay screen (File Select, Game Over, etc.).
+    for (size_t idx : {0U, 1U, 3U, 4U, 11U, 12U}) {
+        Require(!p.UpperHudRegions[idx].RequireLowerHudPresent &&
+                    p.UpperHudRegions[idx].SuppressDuringWideOverlay,
+                "Stamina/Hearts regions must relocate on first fade-in frame while guarded by SuppressDuringWideOverlay");
+    }
     // Bottom-right [A] action prompt (index 5) must require lower HUD presence,
     // carry grace frames, and slide margin so it stays locked through dialogue exit.
     Require(p.UpperHudRegions[5].RequireLowerHudPresent &&
@@ -7790,6 +7800,32 @@ int main() {
         Require(!aliveRes.SuppressLowerHud, "alive gameplay must not suppress lower HUD");
         Require(AlbwDungeonKeysHudVisible(shared),
                 "dungeon keys must stay visible during dungeon events and dialogue like Rupees");
+        // 5-region build table parity check (EU/NA/JP/KR/TW): verify every v0.2.1 hook
+        // address is populated and non-zero across all 5 known builds.
+        {
+            Require(kAlbwKnownBuilds.size() == 5U, "kAlbwKnownBuilds must contain all 5 regional builds");
+            for (const AlbwBuildInfo& b : kAlbwKnownBuilds) {
+                Require(b.RenderCameraStereoGetCameraSlot != 0U && b.RenderCameraStereoGetCameraOrigPc != 0U &&
+                            b.LookAtCameraDoUpdateMatrixSlot != 0U && b.LookAtCameraDoUpdateMatrixOrigPc != 0U &&
+                            b.FieldMapCalcOrigPc != 0U && b.SafeStringBaseVtable != 0U &&
+                            b.SafeStringBaseAssureSlot != 0U && b.SafeStringBaseAssurePc != 0U &&
+                            b.SafeStringRfindIndexPc != 0U && b.SafeStringIncludePc != 0U &&
+                            b.SarcConvertPathSlotA != 0U && b.SarcConvertPathSlotB != 0U &&
+                            b.SarcConvertPathPc != 0U && b.MapFixedOnCreatePc != 0U &&
+                            b.RfindCallerVirtualSlot != 0U && b.RfindCallerVirtualPc != 0U &&
+                            b.ArchiveGetFileSlotA != 0U && b.ArchiveGetFileSlotB != 0U &&
+                            b.ArchiveGetFilePc != 0U && b.FlowRunnerIsEventDoneVtableSlot != 0U &&
+                            b.FlowRunnerIsEventDoneOrigPc != 0U && b.RailMgrStaticPtr != 0U,
+                        "Every regional build in kAlbwKnownBuilds must populate all v0.2.1 hook addresses");
+                for (uint32_t s : b.MapFixedOnCreateSlots) {
+                    Require(s != 0U, "MapFixedOnCreateSlots must be non-zero across all 5 regions");
+                }
+                for (size_t i = 0U; i < b.MapFactorySlots.size(); ++i) {
+                    Require(b.MapFactorySlots[i] != 0U && b.MapFactoryOrigPcs[i] != 0U,
+                            "MapFactorySlots and MapFactoryOrigPcs must be non-zero across all 5 regions");
+                }
+            }
+        }
         // LowerShaded (8x8 shade OR untextured 320x240 white/black warp fade)
         // must immediately hide Dungeon Keys & Minimap and hold lower picture!
         shared.Snapshot.HasBossKey = true;

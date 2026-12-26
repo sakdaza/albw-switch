@@ -295,6 +295,12 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // Keep OffscreenSlideMargin = 0 and SuppressBelowTop just below resting top so
     // dialogue/cutscene downward slide-out/in animations drop cleanly instead of
     // jumping downward or scattering across the top-left viewport.
+    // Do not require lower-screen HUD presence on Stamina & Hearts (rules 0, 1,
+    // 3, 4, 11, 12): ALBW draws upper Stamina/Hearts 1 frame before the lower
+    // screen restores Rupees/items on stage fade-in (e.g. IndoorW2_A0 ->
+    // FieldLight_A26), whereas every non-gameplay top-screen layout overlapping
+    // these bounds (File Select, Game Over, Ending, Power-Up, Warp, Shadow Link)
+    // draws a wide overlay (>=200x48) first and is guarded by SuppressDuringWideOverlay.
     {
         CtrTitleProfile::UpperHudRegion r{};
         r.SrcLeft = -8.0F; r.SrcTop = 115.0F; r.SrcRight = 48.0F; r.SrcBottom = 266.0F;
@@ -303,8 +309,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.65F; r.WideSide = -1.0F;
         r.SuppressBelowTop = 155.5F;
         r.ExcludeUpperProbeMask = 8U;
-        r.LowerHudGraceFrames = 4U;
-        r.RequireLowerHudPresent = true;
+        r.RequireLowerHudPresent = false;
         r.SuppressDuringWideOverlay = true;
         r.DialogReaction = HudDialogReaction::HideOnAnyDialog;
         p.AddUpperHudRegion(r);
@@ -317,8 +322,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.AnchorX = 7.4F; r.AnchorY = 152.9F; r.TargetX = 16.0F; r.TargetY = 9.0F;
         r.Scale = 0.65F; r.WideSide = -1.0F;
         r.ExcludeUpperProbeMask = 8U;
-        r.LowerHudGraceFrames = 4U;
-        r.RequireLowerHudPresent = true;
+        r.RequireLowerHudPresent = false;
         r.SuppressDuringWideOverlay = true;
         r.DialogReaction = HudDialogReaction::HideOnAnyDialog;
         p.AddUpperHudRegion(r);
@@ -359,8 +363,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.Scale = 0.74F; r.WideSide = -1.0F;
         r.SuppressBelowTop = 222.5F;
         r.RequireUpperProbeMask = 16U;
-        r.LowerHudGraceFrames = 4U;
-        r.RequireLowerHudPresent = true;
+        r.RequireLowerHudPresent = false;
         r.SuppressDuringWideOverlay = true;
         r.DialogReaction = HudDialogReaction::HideOnAnyDialog;
         p.AddUpperHudRegion(r);
@@ -379,8 +382,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         // still dropping downward slide-out frames cleanly.
         r.SuppressBelowTop = 222.5F;
         r.ExcludeUpperProbeMask = 16U;
-        r.LowerHudGraceFrames = 4U;
-        r.RequireLowerHudPresent = true;
+        r.RequireLowerHudPresent = false;
         r.SuppressDuringWideOverlay = true;
         r.DialogReaction = HudDialogReaction::HideOnAnyDialog;
         p.AddUpperHudRegion(r);
@@ -480,8 +482,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SrcLeft = 2.0F; r.SrcTop = 200.0F; r.SrcRight = 205.0F; r.SrcBottom = 340.0F;
         r.MaxDrawWidth = 200.0F; r.MaxDrawHeight = 52.0F;
         r.Action = UpperHudAction::Suppress;
-        r.LowerHudGraceFrames = 4U;
-        r.RequireLowerHudPresent = true;
+        r.RequireLowerHudPresent = false;
         r.SuppressDuringWideOverlay = true;
         p.AddUpperHudRegion(r);
     }
@@ -491,8 +492,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.MaxDrawWidth = 42.0F; r.MaxDrawHeight = 104.0F; r.MinDrawHeight = 14.0F;
         r.Action = UpperHudAction::Suppress;
         r.ExcludeUpperProbeMask = 8U;
-        r.LowerHudGraceFrames = 4U;
-        r.RequireLowerHudPresent = true;
+        r.RequireLowerHudPresent = false;
         r.SuppressDuringWideOverlay = true;
         p.AddUpperHudRegion(r);
     }
