@@ -521,16 +521,19 @@ void TestSignaturesAndRegionDetection() {
                 "retry after early-boot code mapping must match EU and patch frustum hook");
     }
 
-    // Verify RegisterTitleHooks wires DefaultConfigFiles (post_tune) and seeds
-    // missing config files without overwriting existing user overrides.
+    // Verify RegisterTitleHooks wires DefaultConfigFiles (post_tune, post_ao,
+    // deko3d_early_submit) and seeds missing config files without overwriting
+    // existing user overrides.
     {
         RegisterTitleHooks();
         const auto& defaults = StarboardCtr::GetTitleHooks().DefaultConfigFiles;
         constexpr std::string_view kExpectedPostTune =
-            "look=neutral vib=0.12 cas=0.22 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
-        Require(defaults.size() == 1U && defaults[0].Filename == "post_tune" &&
-                    defaults[0].Contents == kExpectedPostTune,
-                "RegisterTitleHooks must wire calibrated cas=0.22 post_tune into DefaultConfigFiles");
+            "look=neutral vib=0.12 cas=0.10 casfar=0.0 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
+        Require(defaults.size() == 3U &&
+                    defaults[0].Filename == "post_tune" && defaults[0].Contents == kExpectedPostTune &&
+                    defaults[1].Filename == "post_ao" && defaults[1].Contents == "0\n" &&
+                    defaults[2].Filename == "deko3d_early_submit" && defaults[2].Contents == "0\n",
+                "RegisterTitleHooks must wire Wave 11 post_tune (cas=0.10 casfar=0.0), post_ao=0, and deko3d_early_submit=0 into DefaultConfigFiles");
 
         const auto tmpDir = std::filesystem::temp_directory_path() / "albw_hooks_default_cfg_test";
         std::error_code ec;
@@ -539,15 +542,15 @@ void TestSignaturesAndRegionDetection() {
         Require(!ec, "temporary config directory created");
 
         const auto firstSeed = StarboardCtr::SeedMissingConfigFiles(tmpDir, defaults);
-        Require(firstSeed.Written == 1U && firstSeed.SkippedExisting == 0U &&
+        Require(firstSeed.Written == 3U && firstSeed.SkippedExisting == 0U &&
                     firstSeed.Failed == 0U && firstSeed.SkippedInvalid == 0U,
-                "first boot seeds missing config/post_tune");
+                "first boot seeds missing config/post_tune, post_ao, and deko3d_early_submit");
         {
             std::ifstream in(tmpDir / "post_tune", std::ios::binary);
             std::string seeded((std::istreambuf_iterator<char>(in)),
                                std::istreambuf_iterator<char>());
             Require(seeded == kExpectedPostTune,
-                    "seeded config/post_tune matches exact ALBW calibration");
+                    "seeded config/post_tune matches exact Wave 11 ALBW calibration");
         }
 
         // Existing user override must never be overwritten.
@@ -557,9 +560,9 @@ void TestSignaturesAndRegionDetection() {
             out.write(kUserOverride.data(), static_cast<std::streamsize>(kUserOverride.size()));
         }
         const auto secondSeed = StarboardCtr::SeedMissingConfigFiles(tmpDir, defaults);
-        Require(secondSeed.Written == 0U && secondSeed.SkippedExisting == 1U &&
+        Require(secondSeed.Written == 0U && secondSeed.SkippedExisting == 3U &&
                     secondSeed.Failed == 0U,
-                "existing config/post_tune override is skipped");
+                "existing config overrides are skipped");
         {
             std::ifstream in(tmpDir / "post_tune", std::ios::binary);
             std::string kept((std::istreambuf_iterator<char>(in)),
@@ -6905,14 +6908,17 @@ void TestMsbtParserAndWave1Extras() {
                     albwProfile.LowerHudRegions[2].TargetX == 356.0F &&
                     albwProfile.LowerHudRegions[2].AlignXWhenRegionMask == (1U << 1U) &&
                     albwProfile.LowerHudRegions[2].AbsentTargetX == 384.0F &&
-                    albwProfile.OverlayDisableVirtualCursor,
-                "HUD places [Y] snugly left of [X] and disables virtual touch cursor on File Select");
+                    albwProfile.OverlayDisableVirtualCursor &&
+                    albwProfile.DialogTransform.TopDialogMinWidth == 128.0F &&
+                    albwProfile.DialogTransform.TopDialogMinHeight == 36.0F,
+                "HUD places [Y] snugly left of [X], disables virtual touch cursor on File Select, and configures compact top dungeon banner thresholds (128x36)");
 
         // 7q. TitleHooks: DefaultTriggersAsShoulders, ButtonMapActionLabels,
-        //     160 built-in BootPrewarmTextures (27 blocking UI + 34 IndoorW2_A0
+        //     160 built-in BootPrewarmTextures (27 blocking UI + 28 IndoorW2_A0
         //     opening-room + 14 non-blocking UI/font/HUD + 45 Map/Blacksmith/
-        //     Castle/Kakariko/common + 40 background world), HiddenUntilPressed
-        //     HoldPlus CutsceneSkip with Zelda Gold accent, and crisp vector body font.
+        //     Castle/Kakariko/common + 40 background world + 6 House of Gales),
+        //     HiddenUntilPressed HoldPlus CutsceneSkip with Zelda Gold accent,
+        //     and crisp vector body font.
         RegisterTitleHooks();
         const auto& hooksReg = StarboardCtr::GetTitleHooks();
         size_t blockingUiSeeds = 0U;
@@ -6922,6 +6928,7 @@ void TestMsbtParserAndWave1Extras() {
         size_t crestOrbMatches = 0U;
         size_t openingRoomMatches = 0U;
         size_t earlyOverworldAndHudMatches = 0U;
+        size_t houseOfGalesMatches = 0U;
         for (size_t i = 0U; i < hooksReg.BootPrewarmTextures.size(); ++i) {
             const auto& seed = hooksReg.BootPrewarmTextures[i];
             if (seed.UiTexture && seed.Blocking) {
@@ -6940,25 +6947,37 @@ void TestMsbtParserAndWave1Extras() {
             }
             // Key IndoorW2_A0 opening-room seeds (bed/furniture obj_0, floor planks,
             // red carpet, room wall, Link main model, Gulley body) must sit at the
-            // front of the non-blocking queue (indices 27..60).
+            // front of the non-blocking queue (indices 27..54).
             if ((seed.Hash == 0x72eede4d06865499ULL ||
                  seed.Hash == 0xd8615a816d457ff6ULL ||
                  seed.Hash == 0xb978ded3934d7f4eULL ||
                  seed.Hash == 0xeb4aa569bc73cabaULL ||
                  seed.Hash == 0x7fa65cc68ad0e538ULL ||
                  seed.Hash == 0xee6cf4fd04f9f66cULL) &&
-                !seed.UiTexture && !seed.Blocking && i >= 27U && i < 61U) {
+                !seed.UiTexture && !seed.Blocking && i >= 27U && i < 55U) {
                 ++openingRoomMatches;
             }
             // Key USA font sheet, overworld map, Blacksmith House, Hyrule Castle,
-            // and Kakariko Village seeds sit right after IndoorW2_A0 (61..119).
+            // and Kakariko Village seeds sit right after IndoorW2_A0 (55..113).
             if ((seed.Hash == 0x6e6bee6b031136f8ULL || // USA regional font sheet
-                 seed.Hash == 0x6cfa2af33cdbf1f0ULL || // FieldLLight overworld map
+                 seed.Hash == 0x6cfa2af33cdbf1f0ULL || // FieldLight overworld map
                  seed.Hash == 0x4b20ff684f668a79ULL || // Blacksmith House NPC
                  seed.Hash == 0xfcd7c15c9ae49efeULL || // Hyrule Castle exterior
                  seed.Hash == 0xad2c6e05b60ad178ULL) && // Kakariko Village arch
-                !seed.Blocking && i >= 61U && i < 120U) {
+                !seed.Blocking && i >= 55U && i < 114U) {
                 ++earlyOverworldAndHudMatches;
+            }
+            // House of Gales common dungeon architecture seeds (dgn_WindCommon.bch)
+            // prevent a ~133 ms native->HD wall pop after the black curtain lifts.
+            if ((seed.Hash == 0x77568525575074f4ULL || // wind_wall0
+                 seed.Hash == 0xc5dc89fc26a2e432ULL || // wind_wall_noise
+                 seed.Hash == 0x5b7411c74a82a994ULL || // wind_edge0
+                 seed.Hash == 0xc90387c819239905ULL || // wind_deco0
+                 seed.Hash == 0x8fe13f0e8d544056ULL || // wind_floor0
+                 seed.Hash == 0xd30bb52de640e034ULL) && // wind_floor1
+                !seed.UiTexture && !seed.Blocking && seed.Width == 64U &&
+                seed.Height == 64U && seed.NativeFormat == 13U) {
+                ++houseOfGalesMatches;
             }
         }
         hasCrestOrbSeeds = (crestOrbMatches == 3U);
@@ -6972,6 +6991,7 @@ void TestMsbtParserAndWave1Extras() {
                     nonBlockingWorldSeeds == 119U &&
                     hasCrestOrbSeeds && openingRoomMatches == 6U &&
                     earlyOverworldAndHudMatches == 5U &&
+                    houseOfGalesMatches == 6U &&
                     !hooksReg.MenuTheme.UseGameTitleFont &&
                     !hooksReg.MenuTheme.UseGameOverlayTitleFont &&
                     !hooksReg.MenuTheme.PreferGameBodyFont &&
@@ -6979,7 +6999,7 @@ void TestMsbtParserAndWave1Extras() {
                     hooksReg.CutsceneSkip.ConsumePlusWhileActive &&
                     hooksReg.CutsceneSkip.HiddenUntilPressed &&
                     hooksReg.CutsceneSkip.AccentRgba32 == StarboardCtr::kCutsceneSkipAccentGold,
-                "TitleHooks configure triggers, button labels, 160 boot prewarm seeds (27 blocking UI + 34 IndoorW2_A0 + 14 non-blocking UI/font/HUD + 45 Map/Blacksmith/Castle/Kakariko + 40 world), HiddenUntilPressed HoldPlus CutsceneSkip, and crisp Settings vector title font");
+                "TitleHooks configure triggers, button labels, 160 boot prewarm seeds (including House of Gales dgn_WindCommon walls/floors), HiddenUntilPressed HoldPlus CutsceneSkip, and crisp Settings vector title font");
 
         // 7r. Exact FieldMap->mapPane minimap centring zoomed out, mid-zoom, and zoomed in,
         //     plus multiple (2+) simultaneous objective X markers surviving zoom-in without drop.
@@ -13158,22 +13178,34 @@ int main() {
                     "Post-wall-merge zoom recovery reaches >=90% of Very Far within 8 frames (~133 ms)");
         }
 
-        // 4) Default post_tune includes cas=0.22 and edgeaa=0.85 + one-time safe SD migration (.albw_v2_cas_tune).
+        // 4) Wave 11 default configs (cas=0.10 casfar=0.0, post_ao=0, deko3d_early_submit=0)
+        //    + one-time safe SD migration (.albw_v3_wave11_tune).
         {
             RegisterTitleHooks();
             const StarboardCtr::TitleHooks& th = StarboardCtr::GetTitleHooks();
             bool foundPostTune = false;
             bool hasEdgeAa = false;
-            bool hasSofterCas = false;
+            bool hasCalmCas = false;
+            bool hasCasFarZero = false;
+            bool hasPostAoZero = false;
+            bool hasEarlySubmitZero = false;
             for (const auto& cf : th.DefaultConfigFiles) {
                 if (cf.Filename == "post_tune") {
                     foundPostTune = true;
                     hasEdgeAa = (cf.Contents.find("edgeaa=0.85") != std::string_view::npos);
-                    hasSofterCas = (cf.Contents.find("cas=0.22") != std::string_view::npos);
+                    hasCalmCas = (cf.Contents.find("cas=0.10") != std::string_view::npos);
+                    hasCasFarZero = (cf.Contents.find("casfar=0.0") != std::string_view::npos);
+                } else if (cf.Filename == "post_ao") {
+                    hasPostAoZero = (cf.Contents == "0\n");
+                } else if (cf.Filename == "deko3d_early_submit") {
+                    hasEarlySubmitZero = (cf.Contents == "0\n");
                 }
             }
-            Require(foundPostTune && hasEdgeAa && hasSofterCas,
-                    "ALBW default post_tune config includes cas=0.22 and edgeaa=0.85");
+            Require(foundPostTune && hasEdgeAa && hasCalmCas && hasCasFarZero &&
+                        hasPostAoZero && hasEarlySubmitZero,
+                    "ALBW Wave 11 default configs include cas=0.10 casfar=0.0 edgeaa=0.85, post_ao=0, and deko3d_early_submit=0");
+            Require(kAlbwPostTuneMigrationMarker == ".albw_v3_wave11_tune",
+                    "Wave 11 migration marker is .albw_v3_wave11_tune");
 
             const auto readAll = [](const std::filesystem::path& p) {
                 std::ifstream in(p, std::ios::binary);
@@ -13193,51 +13225,71 @@ int main() {
             Require(!MigrateAlbwPostTuneConfig(baseTmp / "missing"),
                     "MigrateAlbwPostTuneConfig is a no-op when config dir does not exist");
 
-            // (b) Untouched legacy cas=0.6 (with edgeaa=0.85) migrates once to cas=0.22 + marker.
+            // (b) Untouched v1 cas=0.6 + post_ao=1 + deko3d_early_submit=64 migrates once + marker.
             const auto dirNewLegacy = baseTmp / "legacy_edgeaa";
             std::filesystem::create_directories(dirNewLegacy, ec);
             writeAll(dirNewLegacy / "post_tune",
                      "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n");
+            writeAll(dirNewLegacy / "post_ao", "1\n");
+            writeAll(dirNewLegacy / "deko3d_early_submit", "64\n");
             Require(MigrateAlbwPostTuneConfig(dirNewLegacy),
-                    "Legacy untouched cas=0.6 edgeaa=0.85 post_tune migrates to cas=0.22");
+                    "Legacy untouched v1 cas=0.6 + post_ao=1 + early_submit=64 migrates to Wave 11");
             Require(readAll(dirNewLegacy / "post_tune") == kAlbwDefaultPostTune &&
+                        readAll(dirNewLegacy / "post_ao") == kAlbwDefaultPostAo &&
+                        readAll(dirNewLegacy / "deko3d_early_submit") == kAlbwDefaultDeko3dEarlySubmit &&
                         std::filesystem::exists(dirNewLegacy / kAlbwPostTuneMigrationMarker, ec),
-                    "Migrated post_tune matches kAlbwDefaultPostTune and writes .albw_v2_cas_tune marker");
-            // Subsequent user edit back to cas=0.6 must NEVER be overwritten once marker exists.
+                    "Migrated v1 configs match Wave 11 defaults and write .albw_v3_wave11_tune marker");
+            // Subsequent user edits back to cas=0.6 or post_ao=1 must NEVER be overwritten once marker exists.
             writeAll(dirNewLegacy / "post_tune",
                      "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n");
+            writeAll(dirNewLegacy / "post_ao", "1\n");
             Require(!MigrateAlbwPostTuneConfig(dirNewLegacy),
-                    "Presence of .albw_v2_cas_tune prevents re-migrating after user re-edits back to cas=0.6");
-            Require(readAll(dirNewLegacy / "post_tune").find("cas=0.6") != std::string::npos,
-                    "Post-marker user edit back to cas=0.6 is preserved");
+                    "Presence of .albw_v3_wave11_tune prevents re-migrating after user re-enables AO or edits post_tune");
+            Require(readAll(dirNewLegacy / "post_tune").find("cas=0.6") != std::string::npos &&
+                        readAll(dirNewLegacy / "post_ao") == "1\n",
+                    "Post-marker user edits to post_tune and post_ao are preserved");
 
-            // (c) Untouched legacy cas=0.6 (pre-edgeaa without trailing newline) also migrates cleanly.
+            // (c) Untouched v2 cas=0.22 (with old .albw_v2_cas_tune marker) and v1 pre-edgeaa migrate cleanly.
+            const auto dirV2Legacy = baseTmp / "legacy_v2";
+            std::filesystem::create_directories(dirV2Legacy, ec);
+            writeAll(dirV2Legacy / ".albw_v2_cas_tune", "1\n");
+            writeAll(dirV2Legacy / "post_tune",
+                     "look=neutral vib=0.12 cas=0.22 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n");
+            Require(MigrateAlbwPostTuneConfig(dirV2Legacy) &&
+                        readAll(dirV2Legacy / "post_tune") == kAlbwDefaultPostTune &&
+                        std::filesystem::exists(dirV2Legacy / kAlbwPostTuneMigrationMarker, ec),
+                    "Untouched v2 cas=0.22 post_tune migrates cleanly to cas=0.10 casfar=0.0");
+
             const auto dirOldLegacy = baseTmp / "legacy_pre_edgeaa";
             std::filesystem::create_directories(dirOldLegacy, ec);
             writeAll(dirOldLegacy / "post_tune",
                      "look=neutral vib=0.12 cas=0.6 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0");
             Require(MigrateAlbwPostTuneConfig(dirOldLegacy) &&
                         readAll(dirOldLegacy / "post_tune") == kAlbwDefaultPostTune,
-                    "Legacy untouched pre-edgeaa cas=0.6 post_tune migrates cleanly to cas=0.22 edgeaa=0.85");
+                    "Legacy untouched pre-edgeaa cas=0.6 post_tune migrates cleanly to cas=0.10 casfar=0.0");
 
-            // (d) Custom user post_tune edits are strictly preserved byte-for-byte + marker created.
+            // (d) Custom user edits are strictly preserved byte-for-byte + marker created.
             const auto dirCustom = baseTmp / "custom";
             std::filesystem::create_directories(dirCustom, ec);
             constexpr std::string_view kCustomTune =
                 "look=neutral vib=0.25 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
             writeAll(dirCustom / "post_tune", kCustomTune);
+            writeAll(dirCustom / "deko3d_early_submit", "32\n");
             Require(!MigrateAlbwPostTuneConfig(dirCustom) &&
                         readAll(dirCustom / "post_tune") == kCustomTune &&
+                        readAll(dirCustom / "deko3d_early_submit") == "32\n" &&
                         std::filesystem::exists(dirCustom / kAlbwPostTuneMigrationMarker, ec),
-                    "Custom user post_tune is strictly preserved byte-for-byte and marked done");
+                    "Custom user post_tune and deko3d_early_submit are strictly preserved byte-for-byte and marked done");
 
-            // (e) Config directory without post_tune writes marker without creating post_tune.
+            // (e) Config directory without config files writes marker without creating files (SeedMissingConfigFiles seeds them).
             const auto dirEmpty = baseTmp / "empty";
             std::filesystem::create_directories(dirEmpty, ec);
             Require(!MigrateAlbwPostTuneConfig(dirEmpty) &&
                         !std::filesystem::exists(dirEmpty / "post_tune", ec) &&
+                        !std::filesystem::exists(dirEmpty / "post_ao", ec) &&
+                        !std::filesystem::exists(dirEmpty / "deko3d_early_submit", ec) &&
                         std::filesystem::exists(dirEmpty / kAlbwPostTuneMigrationMarker, ec),
-                    "Config directory missing post_tune leaves seeding to SeedMissingConfigFiles and writes marker");
+                    "Config directory missing files leaves seeding to SeedMissingConfigFiles and writes marker");
 
             std::filesystem::remove_all(baseTmp, ec);
         }

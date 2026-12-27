@@ -196,6 +196,12 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     p.DialogTransform.TopSrcBottom = 136.0F;
     p.DialogTransform.TopAnchorY = 6.0F;
     p.DialogTransform.TopTargetY = 10.0F;
+    // Gm_DungeonNameT.bflyt W_FloorNum_02 starts at ~182x41 during its 0.8x ->
+    // 1.0x scale-in (164.8x51.2 base, ~227x51.2 for "House of Gales"), below
+    // the default 220x42 threshold. Catch frame 0 of scale-in so stage banners
+    // never flash oversized for 4 frames before snapping to 0.66x.
+    p.DialogTransform.TopDialogMinWidth = 128.0F;
+    p.DialogTransform.TopDialogMinHeight = 36.0F;
     // Extend only the narrow right-side choice-pill band up to y=24 so 4-choice
     // dialogue Option 1 scales identically to Options 2-4 without catching
     // centred item-get bubbles (such as Piece of Heart) hovering above Link.
@@ -814,12 +820,6 @@ inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 160> kAlbwBoot
     {0xf468eb2466f18007ULL, true, 512U, 512U, 12U, false, false},
     {0xa3491832292cbfa3ULL, true, 64U, 32U, 13U, false, false},
     {0x43e758861d120ba9ULL, true, 64U, 32U, 13U, false, false},
-    {0x47dcd074075fadb4ULL, true, 32U, 32U, 12U, false, false},
-    {0x0692a7775aabf912ULL, true, 64U, 32U, 12U, false, false},
-    {0x7465be43c19fd340ULL, true, 32U, 32U, 12U, false, false},
-    {0x1e716c67ffc8a2eeULL, true, 16U, 128U, 12U, false, false},
-    {0x37570e0603903f3aULL, true, 16U, 16U, 12U, false, false},
-    {0x8595323e5fc2f86eULL, true, 32U, 64U, 12U, false, false},
     // Opening Link (Archive/ActorCommon.szs Link_model):
     {0x7fa65cc68ad0e538ULL, true, 128U, 256U, 13U, false, false},
     {0x22b6c4a55dccfd3eULL, true, 64U, 32U, 13U, false, false},
@@ -941,6 +941,16 @@ inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 160> kAlbwBoot
     {0xba495cfae846cee2ULL, true, 128U, 32U, 13U, false, false},
     {0x47d3f3f2d6f1eb5dULL, true, 64U, 64U, 13U, false, false},
     {0x068471cfa027336eULL, true, 64U, 64U, 13U, false, false},
+    // House of Gales common dungeon architecture (World/Course/dgn_WindCommon.bch:
+    // wind_wall0, wind_wall_noise, wind_edge0, wind_deco0, wind_floor0, wind_floor1)
+    // so entry into DungeonW10_A0 renders HD walls on frame 0 without a ~133 ms
+    // native-to-HD brightness snap after the black curtain lifts.
+    {0x77568525575074f4ULL, true, 64U, 64U, 13U, false, false},
+    {0xc5dc89fc26a2e432ULL, true, 64U, 64U, 13U, false, false},
+    {0x5b7411c74a82a994ULL, true, 64U, 64U, 13U, false, false},
+    {0xc90387c819239905ULL, true, 64U, 64U, 13U, false, false},
+    {0x8fe13f0e8d544056ULL, true, 64U, 64U, 13U, false, false},
+    {0xd30bb52de640e034ULL, true, 64U, 64U, 13U, false, false},
 }};
 
 static_assert([]() constexpr {
@@ -975,12 +985,18 @@ static_assert([]() constexpr {
 }(), "kAlbwBootPrewarmTextures must put 27 unique blocking UI seeds first followed by 133 unique non-blocking opening-room, UI/font/map, Blacksmith, Castle, Kakariko, and world seeds");
 
 inline constexpr std::string_view kAlbwDefaultPostTune =
-    "look=neutral vib=0.12 cas=0.22 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
-inline constexpr std::string_view kAlbwPostTuneMigrationMarker = ".albw_v2_cas_tune";
+    "look=neutral vib=0.12 cas=0.10 casfar=0.0 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
+inline constexpr std::string_view kAlbwDefaultPostAo = "0\n";
+inline constexpr std::string_view kAlbwDefaultDeko3dEarlySubmit = "0\n";
+inline constexpr std::string_view kAlbwPostTuneMigrationMarker = ".albw_v3_wave11_tune";
 
-// One-time safe SD config migration: updates untouched legacy default post_tune
-// files (cas=0.6) to the softer cas=0.22 default while strictly preserving any
-// custom user post_tune edits. Returns true only when post_tune was rewritten.
+// One-time safe SD config migration: updates untouched v1/v2 default post_tune
+// (cas=0.6 / cas=0.22), untouched default post_ao (1), and untouched default
+// deko3d_early_submit (64 / 1) to the calmer Wave 11 defaults (cas=0.10
+// casfar=0.0 + post_ao=0 unlocking Maxwell Z24S8 CBC depth compression +
+// deko3d_early_submit=0) while strictly preserving any custom user edits.
+// Missing files are left to SeedMissingConfigFiles. Returns true when at least
+// one config file was rewritten.
 inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) noexcept {
     try {
         std::error_code ec;
@@ -998,67 +1014,99 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
                 marker.flush();
             }
         };
-        const auto postTunePath = configDir / "post_tune";
-        const bool existsPostTune = std::filesystem::exists(postTunePath, ec);
-        if (ec) {
-            return false;
-        }
-        if (!existsPostTune) {
-            writeMarker();
-            return false;
-        }
-        if (!std::filesystem::is_regular_file(postTunePath, ec) || ec) {
-            return false;
-        }
-        const auto fileSize = std::filesystem::file_size(postTunePath, ec);
-        if (ec) {
-            return false;
-        }
-        bool matchedLegacyDefault = false;
-        if (fileSize <= 512U) {
-            std::ifstream in(postTunePath, std::ios::binary);
+        const auto readTrimmedFile = [](const std::filesystem::path& path,
+                                        std::string& outTrimmed) -> int {
+            // Returns: 0 = missing, 1 = read ok, -1 = error / non-regular / oversized.
+            std::error_code fileEc;
+            const bool exists = std::filesystem::exists(path, fileEc);
+            if (fileEc) {
+                return -1;
+            }
+            if (!exists) {
+                return 0;
+            }
+            if (!std::filesystem::is_regular_file(path, fileEc) || fileEc) {
+                return -1;
+            }
+            const auto fileSize = std::filesystem::file_size(path, fileEc);
+            if (fileEc || fileSize > 512U) {
+                return -1;
+            }
+            std::ifstream in(path, std::ios::binary);
             if (!in) {
-                return false;
+                return -1;
             }
             std::string contents((std::istreambuf_iterator<char>(in)),
                                  std::istreambuf_iterator<char>());
             if (in.bad()) {
-                return false;
+                return -1;
             }
-            std::string_view trimmed(contents);
-            while (!trimmed.empty() &&
-                   (trimmed.front() == ' ' || trimmed.front() == '\t' ||
-                    trimmed.front() == '\r' || trimmed.front() == '\n')) {
-                trimmed.remove_prefix(1U);
+            size_t start = 0U;
+            while (start < contents.size() &&
+                   (contents[start] == ' ' || contents[start] == '\t' ||
+                    contents[start] == '\r' || contents[start] == '\n')) {
+                ++start;
             }
-            while (!trimmed.empty() &&
-                   (trimmed.back() == ' ' || trimmed.back() == '\t' ||
-                    trimmed.back() == '\r' || trimmed.back() == '\n')) {
-                trimmed.remove_suffix(1U);
+            size_t end = contents.size();
+            while (end > start &&
+                   (contents[end - 1U] == ' ' || contents[end - 1U] == '\t' ||
+                    contents[end - 1U] == '\r' || contents[end - 1U] == '\n')) {
+                --end;
             }
-            constexpr std::string_view kLegacyDefaultWithEdgeAa =
-                "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
-            constexpr std::string_view kLegacyDefaultPreEdgeAa =
-                "look=neutral vib=0.12 cas=0.6 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
-            matchedLegacyDefault =
-                (trimmed == kLegacyDefaultWithEdgeAa || trimmed == kLegacyDefaultPreEdgeAa);
-        }
-        if (matchedLegacyDefault) {
-            std::ofstream out(postTunePath, std::ios::binary | std::ios::trunc);
+            outTrimmed.assign(contents.data() + start, end - start);
+            return 1;
+        };
+        const auto writeText = [](const std::filesystem::path& path,
+                                  std::string_view text) -> bool {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
             if (!out) {
                 return false;
             }
-            out.write(kAlbwDefaultPostTune.data(),
-                      static_cast<std::streamsize>(kAlbwDefaultPostTune.size()));
+            out.write(text.data(), static_cast<std::streamsize>(text.size()));
             out.flush();
-            if (!out.good()) {
+            return out.good();
+        };
+
+        bool anyRewritten = false;
+        std::string trimmed;
+
+        const auto postTunePath = configDir / "post_tune";
+        const int postTuneStatus = readTrimmedFile(postTunePath, trimmed);
+        if (postTuneStatus == 1) {
+            constexpr std::string_view kLegacyV1PreEdgeAa =
+                "look=neutral vib=0.12 cas=0.6 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
+            constexpr std::string_view kLegacyV1WithEdgeAa =
+                "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
+            constexpr std::string_view kLegacyV2Cas022 =
+                "look=neutral vib=0.12 cas=0.22 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
+            if (trimmed == kLegacyV1PreEdgeAa || trimmed == kLegacyV1WithEdgeAa ||
+                trimmed == kLegacyV2Cas022) {
+                if (!writeText(postTunePath, kAlbwDefaultPostTune)) {
+                    return false;
+                }
+                anyRewritten = true;
+            }
+        }
+
+        const auto postAoPath = configDir / "post_ao";
+        if (readTrimmedFile(postAoPath, trimmed) == 1 && (trimmed.empty() || trimmed == "1")) {
+            if (!writeText(postAoPath, kAlbwDefaultPostAo)) {
                 return false;
             }
-            writeMarker();
-            return true;
+            anyRewritten = true;
         }
+
+        const auto earlySubmitPath = configDir / "deko3d_early_submit";
+        if (readTrimmedFile(earlySubmitPath, trimmed) == 1 &&
+            (trimmed.empty() || trimmed == "64" || trimmed == "1")) {
+            if (!writeText(earlySubmitPath, kAlbwDefaultDeko3dEarlySubmit)) {
+                return false;
+            }
+            anyRewritten = true;
+        }
+
         writeMarker();
-        return false;
+        return anyRewritten;
     } catch (...) {
         return false;
     }
@@ -1177,8 +1225,10 @@ inline void RegisterTitleHooks() noexcept {
         {0x004C5C7CU, 0x00008000U, 0x00010000U, 2U},
         {0x004C5AA4U, 0x00008000U, 0x00010000U, 2U},
     }};
-    static constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 1> kAlbwDefaultConfigFiles{{
+    static constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 3> kAlbwDefaultConfigFiles{{
         {"post_tune", kAlbwDefaultPostTune},
+        {"post_ao", kAlbwDefaultPostAo},
+        {"deko3d_early_submit", kAlbwDefaultDeko3dEarlySubmit},
     }};
     h.MinAppMemoryBytes = 96U << 20U;
     h.AotImm32Patches = kAlbwAotImm32Patches;
