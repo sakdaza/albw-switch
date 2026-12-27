@@ -527,10 +527,10 @@ void TestSignaturesAndRegionDetection() {
         RegisterTitleHooks();
         const auto& defaults = StarboardCtr::GetTitleHooks().DefaultConfigFiles;
         constexpr std::string_view kExpectedPostTune =
-            "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
+            "look=neutral vib=0.12 cas=0.22 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
         Require(defaults.size() == 1U && defaults[0].Filename == "post_tune" &&
                     defaults[0].Contents == kExpectedPostTune,
-                "RegisterTitleHooks must wire calibrated post_tune into DefaultConfigFiles");
+                "RegisterTitleHooks must wire calibrated cas=0.22 post_tune into DefaultConfigFiles");
 
         const auto tmpDir = std::filesystem::temp_directory_path() / "albw_hooks_default_cfg_test";
         std::error_code ec;
@@ -12941,7 +12941,66 @@ int main() {
                         "Overlapping CameraLimitAreaBoxes pick smallest XZ area box containing camAt");
             }
 
-            // (g) Fail-closed when CameraLimitAreaBox::vtable[3] instruction check fails -> indoor falls back to 0.80x.
+            // (g) IndoorW2_A0 wakeup cutscene (CameraStateMgr special state inside IndoorLight=2)
+            //     must hold native 1.0x framing with ZERO CameraLimitAreaBox shift even when
+            //     camPos crosses the padded box boundary ([-4.85..-1.88]), and exiting the
+            //     cutscene into normal gameplay eases both zoom and shift smoothly in lockstep!
+            lim.Mem.PutU32(kCamLimitMgr + AlbwRuntimeHooks::kCameraLimitAreaMgrCountOffset, 1U);
+            lim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 2U);
+            lim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 0);
+            writeBox(0U, kBox0, kActor0, 0.0F, 0.0F, -2.0F, 2.0F, -4.85F, -1.88F);
+            {
+                AlbwRuntimeHooks hWake{};
+                lim.Mem.PutU32(SyntheticAlbw::kCameraStateMgr +
+                                   AlbwRuntimeHooks::kCameraStateMgrCurrentOffset,
+                               0x0A009999U); // scripted wakeup special camera != normalState
+                auto stepWakeCam = [&](float px, float py, float pz, float ax, float ay, float az) {
+                    hWake.Update(lim.Mem, vfCfg);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 0U, px);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 4U, py);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 8U, pz);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 0U, ax);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 4U, ay);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 8U, az);
+                    lim.Mem.PutF32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraFovyDegOffset, 20.0F);
+                    FakeState st{};
+                    st.r[0] = SyntheticAlbw::kLookAtCamera;
+                    st.r[14] = euB.GameCameraUpdateLookAtRetLr;
+                    uint32_t nextPc = 0U;
+                    Require(hWake.ExecuteHook(AlbwRuntimeHooks::kCameraZoomHookPc, st, lim.Mem, &nextPc),
+                            "IndoorW2_A0 wakeup camera hook executes");
+                };
+                // Reproduce exact real-Switch IndoorW2_A0 wakeup trajectory crossing kContainPad.
+                stepWakeCam(-4.10F, 5.96F, -7.35F, -4.10F, 1.00F, -8.00F);
+                Require(ApproxEqual(hWake.SmoothDistScale(), 1.0F, 0.001F) &&
+                            ApproxEqual(hWake.SmoothEdgeShiftZ(), 0.0F, 0.001F),
+                        "IndoorW2_A0 wakeup close-up holds exact native 1.0x with zero shift");
+                stepWakeCam(-3.77F, 8.92F, -6.91F, -3.77F, 0.61F, -8.00F);
+                stepWakeCam(-3.25F, 13.56F, -6.22F, -3.25F, 0.00F, -8.00F);
+                stepWakeCam(0.00F, 18.51F, -5.46F, 0.00F, 0.00F, -7.90F);
+                Require(ApproxEqual(hWake.SmoothDistScale(), 1.0F, 0.001F) &&
+                            ApproxEqual(hWake.SmoothEdgeShiftZ(), 0.0F, 0.001F),
+                        "IndoorW2_A0 wakeup crossing CameraLimitAreaBox pad keeps 1.0x and zero south-yank shift");
+
+                // Transition out of wakeup cutscene into playable IndoorW2_A0 gameplay:
+                // shift must ease smoothly in lockstep with mSmoothDistScale (no frame-1 snap!).
+                lim.Mem.PutU32(SyntheticAlbw::kCameraStateMgr +
+                                   AlbwRuntimeHooks::kCameraStateMgrCurrentOffset,
+                               0x0A001000U); // back to normalState
+                stepWakeCam(0.0F, 16.53F, -4.85F, 0.0F, 0.0F, -7.05F);
+                const float firstExitDist = hWake.SmoothDistScale();
+                const float firstExitShift = hWake.SmoothEdgeShiftZ();
+                Require(firstExitDist > 1.01F && firstExitDist < 1.15F &&
+                            firstExitShift >= 0.0F && firstExitShift < 0.35F,
+                        "Exiting IndoorW2_A0 wakeup cutscene eases zoom and Z shift smoothly in lockstep (no frame-1 snap)");
+                for (int f = 0; f < 40; ++f) {
+                    stepWakeCam(0.0F, 16.53F, -4.85F, 0.0F, 0.0F, -7.05F);
+                }
+                Require(hWake.SmoothDistScale() > 1.24F && hWake.SmoothEdgeShiftZ() > 0.5F,
+                        "Settled IndoorW2_A0 gameplay reaches zoomed-out indoor framing with north clamp");
+            }
+
+            // (h) Fail-closed when CameraLimitAreaBox::vtable[3] instruction check fails -> indoor falls back to 0.80x.
             lim.Mem.PutU32(kCamBoxVt3Pc + 0x04U, 0xE320F000U); // corrupt vt[3] word
             {
                 AlbwRuntimeHooks hBadVt{};
@@ -13099,20 +13158,88 @@ int main() {
                     "Post-wall-merge zoom recovery reaches >=90% of Very Far within 8 frames (~133 ms)");
         }
 
-        // 4) Default post_tune includes edgeaa=0.85 for smooth optional Hardware MSAA.
+        // 4) Default post_tune includes cas=0.22 and edgeaa=0.85 + one-time safe SD migration (.albw_v2_cas_tune).
         {
             RegisterTitleHooks();
             const StarboardCtr::TitleHooks& th = StarboardCtr::GetTitleHooks();
             bool foundPostTune = false;
             bool hasEdgeAa = false;
+            bool hasSofterCas = false;
             for (const auto& cf : th.DefaultConfigFiles) {
                 if (cf.Filename == "post_tune") {
                     foundPostTune = true;
                     hasEdgeAa = (cf.Contents.find("edgeaa=0.85") != std::string_view::npos);
+                    hasSofterCas = (cf.Contents.find("cas=0.22") != std::string_view::npos);
                 }
             }
-            Require(foundPostTune && hasEdgeAa,
-                    "ALBW default post_tune config includes edgeaa=0.85 for smooth optional Hardware MSAA");
+            Require(foundPostTune && hasEdgeAa && hasSofterCas,
+                    "ALBW default post_tune config includes cas=0.22 and edgeaa=0.85");
+
+            const auto readAll = [](const std::filesystem::path& p) {
+                std::ifstream in(p, std::ios::binary);
+                return std::string((std::istreambuf_iterator<char>(in)),
+                                   std::istreambuf_iterator<char>());
+            };
+            const auto writeAll = [](const std::filesystem::path& p, std::string_view s) {
+                std::ofstream out(p, std::ios::binary | std::ios::trunc);
+                out.write(s.data(), static_cast<std::streamsize>(s.size()));
+            };
+
+            const auto baseTmp = std::filesystem::temp_directory_path() / "albw_hooks_post_tune_mig_test";
+            std::error_code ec;
+            std::filesystem::remove_all(baseTmp, ec);
+
+            // (a) Missing config directory returns false and leaves directory uncreated.
+            Require(!MigrateAlbwPostTuneConfig(baseTmp / "missing"),
+                    "MigrateAlbwPostTuneConfig is a no-op when config dir does not exist");
+
+            // (b) Untouched legacy cas=0.6 (with edgeaa=0.85) migrates once to cas=0.22 + marker.
+            const auto dirNewLegacy = baseTmp / "legacy_edgeaa";
+            std::filesystem::create_directories(dirNewLegacy, ec);
+            writeAll(dirNewLegacy / "post_tune",
+                     "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n");
+            Require(MigrateAlbwPostTuneConfig(dirNewLegacy),
+                    "Legacy untouched cas=0.6 edgeaa=0.85 post_tune migrates to cas=0.22");
+            Require(readAll(dirNewLegacy / "post_tune") == kAlbwDefaultPostTune &&
+                        std::filesystem::exists(dirNewLegacy / kAlbwPostTuneMigrationMarker, ec),
+                    "Migrated post_tune matches kAlbwDefaultPostTune and writes .albw_v2_cas_tune marker");
+            // Subsequent user edit back to cas=0.6 must NEVER be overwritten once marker exists.
+            writeAll(dirNewLegacy / "post_tune",
+                     "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n");
+            Require(!MigrateAlbwPostTuneConfig(dirNewLegacy),
+                    "Presence of .albw_v2_cas_tune prevents re-migrating after user re-edits back to cas=0.6");
+            Require(readAll(dirNewLegacy / "post_tune").find("cas=0.6") != std::string::npos,
+                    "Post-marker user edit back to cas=0.6 is preserved");
+
+            // (c) Untouched legacy cas=0.6 (pre-edgeaa without trailing newline) also migrates cleanly.
+            const auto dirOldLegacy = baseTmp / "legacy_pre_edgeaa";
+            std::filesystem::create_directories(dirOldLegacy, ec);
+            writeAll(dirOldLegacy / "post_tune",
+                     "look=neutral vib=0.12 cas=0.6 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0");
+            Require(MigrateAlbwPostTuneConfig(dirOldLegacy) &&
+                        readAll(dirOldLegacy / "post_tune") == kAlbwDefaultPostTune,
+                    "Legacy untouched pre-edgeaa cas=0.6 post_tune migrates cleanly to cas=0.22 edgeaa=0.85");
+
+            // (d) Custom user post_tune edits are strictly preserved byte-for-byte + marker created.
+            const auto dirCustom = baseTmp / "custom";
+            std::filesystem::create_directories(dirCustom, ec);
+            constexpr std::string_view kCustomTune =
+                "look=neutral vib=0.25 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
+            writeAll(dirCustom / "post_tune", kCustomTune);
+            Require(!MigrateAlbwPostTuneConfig(dirCustom) &&
+                        readAll(dirCustom / "post_tune") == kCustomTune &&
+                        std::filesystem::exists(dirCustom / kAlbwPostTuneMigrationMarker, ec),
+                    "Custom user post_tune is strictly preserved byte-for-byte and marked done");
+
+            // (e) Config directory without post_tune writes marker without creating post_tune.
+            const auto dirEmpty = baseTmp / "empty";
+            std::filesystem::create_directories(dirEmpty, ec);
+            Require(!MigrateAlbwPostTuneConfig(dirEmpty) &&
+                        !std::filesystem::exists(dirEmpty / "post_tune", ec) &&
+                        std::filesystem::exists(dirEmpty / kAlbwPostTuneMigrationMarker, ec),
+                    "Config directory missing post_tune leaves seeding to SeedMissingConfigFiles and writes marker");
+
+            std::filesystem::remove_all(baseTmp, ec);
         }
     }
 

@@ -6,6 +6,10 @@
 #include "starboard_title_hooks.h"
 
 #include <array>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
 
 namespace StarboardTitle {
 
@@ -970,6 +974,96 @@ static_assert([]() constexpr {
     return blockingUiCount == 27U && blockingUiCount <= 64U;
 }(), "kAlbwBootPrewarmTextures must put 27 unique blocking UI seeds first followed by 133 unique non-blocking opening-room, UI/font/map, Blacksmith, Castle, Kakariko, and world seeds");
 
+inline constexpr std::string_view kAlbwDefaultPostTune =
+    "look=neutral vib=0.12 cas=0.22 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
+inline constexpr std::string_view kAlbwPostTuneMigrationMarker = ".albw_v2_cas_tune";
+
+// One-time safe SD config migration: updates untouched legacy default post_tune
+// files (cas=0.6) to the softer cas=0.22 default while strictly preserving any
+// custom user post_tune edits. Returns true only when post_tune was rewritten.
+inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) noexcept {
+    try {
+        std::error_code ec;
+        if (configDir.empty() || !std::filesystem::is_directory(configDir, ec) || ec) {
+            return false;
+        }
+        const auto markerPath = configDir / kAlbwPostTuneMigrationMarker;
+        if (std::filesystem::exists(markerPath, ec) || ec) {
+            return false;
+        }
+        const auto writeMarker = [&]() {
+            std::ofstream marker(markerPath, std::ios::binary | std::ios::trunc);
+            if (marker) {
+                marker << "1\n";
+                marker.flush();
+            }
+        };
+        const auto postTunePath = configDir / "post_tune";
+        const bool existsPostTune = std::filesystem::exists(postTunePath, ec);
+        if (ec) {
+            return false;
+        }
+        if (!existsPostTune) {
+            writeMarker();
+            return false;
+        }
+        if (!std::filesystem::is_regular_file(postTunePath, ec) || ec) {
+            return false;
+        }
+        const auto fileSize = std::filesystem::file_size(postTunePath, ec);
+        if (ec) {
+            return false;
+        }
+        bool matchedLegacyDefault = false;
+        if (fileSize <= 512U) {
+            std::ifstream in(postTunePath, std::ios::binary);
+            if (!in) {
+                return false;
+            }
+            std::string contents((std::istreambuf_iterator<char>(in)),
+                                 std::istreambuf_iterator<char>());
+            if (in.bad()) {
+                return false;
+            }
+            std::string_view trimmed(contents);
+            while (!trimmed.empty() &&
+                   (trimmed.front() == ' ' || trimmed.front() == '\t' ||
+                    trimmed.front() == '\r' || trimmed.front() == '\n')) {
+                trimmed.remove_prefix(1U);
+            }
+            while (!trimmed.empty() &&
+                   (trimmed.back() == ' ' || trimmed.back() == '\t' ||
+                    trimmed.back() == '\r' || trimmed.back() == '\n')) {
+                trimmed.remove_suffix(1U);
+            }
+            constexpr std::string_view kLegacyDefaultWithEdgeAa =
+                "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
+            constexpr std::string_view kLegacyDefaultPreEdgeAa =
+                "look=neutral vib=0.12 cas=0.6 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
+            matchedLegacyDefault =
+                (trimmed == kLegacyDefaultWithEdgeAa || trimmed == kLegacyDefaultPreEdgeAa);
+        }
+        if (matchedLegacyDefault) {
+            std::ofstream out(postTunePath, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                return false;
+            }
+            out.write(kAlbwDefaultPostTune.data(),
+                      static_cast<std::streamsize>(kAlbwDefaultPostTune.size()));
+            out.flush();
+            if (!out.good()) {
+                return false;
+            }
+            writeMarker();
+            return true;
+        }
+        writeMarker();
+        return false;
+    } catch (...) {
+        return false;
+    }
+}
+
 inline void RegisterTitleHooks() noexcept {
     StarboardCtr::TitleHooks h{};
     h.Identity.Slug = "albw";
@@ -1084,11 +1178,14 @@ inline void RegisterTitleHooks() noexcept {
         {0x004C5AA4U, 0x00008000U, 0x00010000U, 2U},
     }};
     static constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 1> kAlbwDefaultConfigFiles{{
-        {"post_tune", "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n"},
+        {"post_tune", kAlbwDefaultPostTune},
     }};
     h.MinAppMemoryBytes = 96U << 20U;
     h.AotImm32Patches = kAlbwAotImm32Patches;
     h.DefaultConfigFiles = kAlbwDefaultConfigFiles;
+#if defined(__SWITCH__)
+    (void)MigrateAlbwPostTuneConfig(std::filesystem::path(h.Identity.SwitchConfigDirNoSlash()));
+#endif
     StarboardCtr::SetTitleHooks(h);
 }
 
