@@ -401,7 +401,8 @@ void TestSignaturesAndRegionDetection() {
                     s.IsRodataAddress(b.CullMgrVtable) &&
                     s.IsRodataAddress(b.ArchiveGetFileSlotA) &&
                     s.IsRodataAddress(b.ArchiveGetFileSlotB) &&
-                    s.IsRodataAddress(b.FlowRunnerIsEventDoneVtableSlot),
+                    s.IsRodataAddress(b.FlowRunnerIsEventDoneVtableSlot) &&
+                    s.IsRodataAddress(b.CameraLimitAreaBoxVtable),
                 "all vtable addresses must lie inside CodeSegmentMap .rodata");
         Require(s.IsTextAddress(b.RenderCameraStereoGetCameraOrigPc) &&
                     s.IsTextAddress(b.LookAtCameraDoUpdateMatrixOrigPc) &&
@@ -421,7 +422,9 @@ void TestSignaturesAndRegionDetection() {
                     s.IsDataAddress(b.GameMgrStaticPtr) &&
                     s.IsDataAddress(b.SoundMgrStaticPtr) &&
                     s.IsDataAddress(b.CullMgrStaticPtr) &&
-                    s.IsDataAddress(b.RailMgrStaticPtr),
+                    s.IsDataAddress(b.RailMgrStaticPtr) &&
+                    s.IsDataAddress(b.CameraLimitAreaMgrStaticPtr) &&
+                    b.CameraLimitAreaMgrStaticPtr == b.CameraMgrStaticPtr - 0x24U,
                 "all manager static pointers must lie inside CodeSegmentMap .data");
     }
 
@@ -5909,6 +5912,8 @@ void TestMessageRewording() {
     for (const AlbwTextReplacement& entry : kAlbwTextReplacements) {
         Require(entry.Find.size() == entry.Replace.size() && entry.Find != entry.Replace,
                 "A replacement is exactly as long as the wording it replaces");
+        Require(entry.Find.size() <= 26U,
+                "Clean-room hygiene M5: every match string is tightened to a short control phrase (<= 26 UTF-16 units)");
         Require(entry.Replace.find(u"Touch Screen") == std::u16string_view::npos, "No replacement names the touch screen");
     }
     using namespace std::string_view_literals;
@@ -7489,7 +7494,7 @@ void TestMsbtParserAndWave1Extras() {
                             AlbwPatchMessageText(esBlob) && AlbwPatchMessageText(itBlob) &&
                             AlbwPatchMessageText(jaBlob),
                         "DE, FR, ES, IT, and JA Switch button and Touch Screen wording patches apply cleanly");
-                const auto deExpected = makeMsgBlob(u"Gib mit der Tastatur ein. Halte ZL gedr\u00FCckt Wehr per ZR. Halte X, ZL & ZR bitte\n3 Sek. zum L\u00F6schen!");
+                const auto deExpected = makeMsgBlob(u"Gib mit der Tastatur ein. Halte ZL gedr\u00FCckt Wehr per ZR. Halte zum L\u00F6schen X, ZL & ZR (3 Sekunden):");
                 Require(deBlob == deExpected,
                         "German File Select delete prompt patches cleanly to X, ZL & ZR");
             }
@@ -7815,7 +7820,8 @@ int main() {
                             b.RfindCallerVirtualSlot != 0U && b.RfindCallerVirtualPc != 0U &&
                             b.ArchiveGetFileSlotA != 0U && b.ArchiveGetFileSlotB != 0U &&
                             b.ArchiveGetFilePc != 0U && b.FlowRunnerIsEventDoneVtableSlot != 0U &&
-                            b.FlowRunnerIsEventDoneOrigPc != 0U && b.RailMgrStaticPtr != 0U,
+                            b.FlowRunnerIsEventDoneOrigPc != 0U && b.RailMgrStaticPtr != 0U &&
+                            b.CameraLimitAreaMgrStaticPtr != 0U && b.CameraLimitAreaBoxVtable != 0U,
                         "Every regional build in kAlbwKnownBuilds must populate all v0.2.1 hook addresses");
                 for (uint32_t s : b.MapFixedOnCreateSlots) {
                     Require(s != 0U, "MapFixedOnCreateSlots must be non-zero across all 5 regions");
@@ -11227,7 +11233,9 @@ int main() {
             }
         };
 
-        // 1) Multi-region signature verification (all 5 regions EU/NA/JP/KR/TW pass; corrupted fails closed).
+        // 1) Multi-region signature verification (all 5 regions EU/NA/JP/KR/TW verify cleanly
+        //    with ZERO Whole-AOT-exit SafeString/Sarc/Archive/Scope hooks patched, and cleanly
+        //    reconcile any legacy savestate that had those hooks patched back to native guest PCs).
         for (const AlbwBuildInfo& b : kAlbwKnownBuilds) {
             FakeMemory mem{};
             for (const auto& sw : b.Words) {
@@ -11239,18 +11247,40 @@ int main() {
             hooks.Update(mem, cfg);
             const auto st = hooks.GetStats();
             const auto ss = hooks.GetSafeStringAccelStats();
-            Require(st.SignatureMatches && st.SafeStringAccelVerified && st.SafeStringAccelPatched &&
-                        ss.SarcSlotAPatched && ss.SarcSlotBPatched &&
-                        ss.ArchiveGetFileSlotAPatched && ss.ArchiveGetFileSlotBPatched &&
-                        ss.ScopeHooksPatched == 12U,
-                    "All 5 regions (EU/NA/JP/KR/TW) verify all SafeString + Archive::getFile fingerprints and patch 4 archive + 12 scope hooks");
+            Require(st.SignatureMatches && st.SafeStringAccelVerified && !st.SafeStringAccelPatched &&
+                        !ss.SarcSlotAPatched && !ss.SarcSlotBPatched &&
+                        !ss.ArchiveGetFileSlotAPatched && !ss.ArchiveGetFileSlotBPatched &&
+                        ss.ScopeHooksPatched == 0U,
+                    "All 5 regions (EU/NA/JP/KR/TW) verify SafeString fingerprints while keeping costly Whole-AOT-exit hooks disabled");
             uint32_t slotWord = 0U;
             Require(mem.Read32(b.SafeStringBaseAssureSlot, &slotWord) &&
                         slotWord == b.SafeStringBaseAssurePc,
-                    "SafeStringBase<char>::vtable[2] remains unpatched outside map-load scopes");
+                    "SafeStringBase<char>::vtable[2] remains native bx lr");
+
+            // Legacy savestate reconciliation: if a legacy savestate had Sarc/Archive/Scope/Assure
+            // patched to hook PCs, Update() restores EVERY slot back to its original guest PC!
+            mem.PutU32(b.SarcConvertPathSlotA, AlbwSafeStringAccelerator::kSarcConvertPathHookPc);
+            mem.PutU32(b.SarcConvertPathSlotB, AlbwSafeStringAccelerator::kSarcConvertPathHookPc);
+            mem.PutU32(b.ArchiveGetFileSlotA, AlbwSafeStringAccelerator::kArchiveGetFileHookPc);
+            mem.PutU32(b.ArchiveGetFileSlotB, AlbwSafeStringAccelerator::kArchiveGetFileHookPc);
+            mem.PutU32(b.MapFactorySlots[0], AlbwSafeStringAccelerator::kScopeEntryBasePc);
+            mem.PutU32(b.MapFixedOnCreateSlots[0], AlbwSafeStringAccelerator::kScopeEntryBasePc + 7U * 4U);
+            mem.PutU32(b.RfindCallerVirtualSlot, AlbwSafeStringAccelerator::kScopeEntryBasePc + 8U * 4U);
+            mem.PutU32(b.SafeStringBaseAssureSlot, AlbwSafeStringAccelerator::kSafeStringAccelHookPc);
+            hooks.Update(mem, cfg);
+            Require(mem.GetU32(b.SarcConvertPathSlotA) == b.SarcConvertPathPc &&
+                        mem.GetU32(b.SarcConvertPathSlotB) == b.SarcConvertPathPc &&
+                        mem.GetU32(b.ArchiveGetFileSlotA) == b.ArchiveGetFilePc &&
+                        mem.GetU32(b.ArchiveGetFileSlotB) == b.ArchiveGetFilePc &&
+                        mem.GetU32(b.MapFactorySlots[0]) == b.MapFactoryOrigPcs[0] &&
+                        mem.GetU32(b.MapFixedOnCreateSlots[0]) == b.MapFixedOnCreatePc &&
+                        mem.GetU32(b.RfindCallerVirtualSlot) == b.RfindCallerVirtualPc &&
+                        mem.GetU32(b.SafeStringBaseAssureSlot) == b.SafeStringBaseAssurePc &&
+                        !hooks.GetStats().SafeStringAccelPatched,
+                    "SyncPatches cleanly reconciles legacy patched SafeString/Sarc/Archive/Scope savestate slots back to native ARM32 PCs");
         }
 
-        // Corrupted instruction word fails closed with zero SARC/scope patches.
+        // Corrupted instruction word fails closed with zero SARC/scope writes.
         {
             const AlbwBuildInfo& eu = kAlbwKnownBuilds[0];
             FakeMemory mem{};
@@ -11268,7 +11298,7 @@ int main() {
                     "Single corrupted SafeString fingerprint word fails closed with zero writes");
         }
 
-        // Uninitialized .bss factory slots (0x00000000 during early boot) are skipped until populated.
+        // Uninitialized .bss factory slots (0x00000000 during early boot) remain untouched both before and after static init.
         {
             const AlbwBuildInfo& eu = kAlbwKnownBuilds[0];
             FakeMemory mem{};
@@ -11282,17 +11312,19 @@ int main() {
             AlbwRuntimeHooks hooks{};
             AlbwRuntimeConfig cfg{};
             hooks.Update(mem, cfg);
-            Require(hooks.GetSafeStringAccelStats().ScopeHooksPatched == 5U,
-                    "Uninitialized 0x0 .bss factory slots are skipped before static constructors run");
+            Require(hooks.GetSafeStringAccelStats().ScopeHooksPatched == 0U &&
+                        mem.GetU32(eu.MapFactorySlots[0]) == 0U,
+                    "Uninitialized 0x0 .bss factory slots stay untouched while scope hooks are disabled");
             for (size_t i = 0U; i < eu.MapFactorySlots.size(); ++i) {
                 mem.PutU32(eu.MapFactorySlots[i], eu.MapFactoryOrigPcs[i]);
             }
             hooks.Update(mem, cfg);
-            Require(hooks.GetSafeStringAccelStats().ScopeHooksPatched == 12U,
-                    "Populated .bss factory slots patch automatically on next frame Update");
+            Require(hooks.GetSafeStringAccelStats().ScopeHooksPatched == 0U &&
+                        mem.GetU32(eu.MapFactorySlots[0]) == eu.MapFactoryOrigPcs[0],
+                    "Populated .bss factory slots remain native ARM32 PCs with zero Whole-AOT exits");
         }
 
-        // 2) Full functional tests on EU build.
+        // 2) Legacy handler + scope-exit savestate backwards-compatibility tests on EU build.
         {
             const AlbwBuildInfo& eu = kAlbwKnownBuilds[0];
             FakeMemory mem{};
@@ -11318,68 +11350,38 @@ int main() {
             AlbwRuntimeConfig cfg{};
             hooks.Update(mem, cfg);
 
-            // 2a) Nested & out-of-order scope entry/exit + NoteStateRestored reconciliation.
+            // 2a) Scope entry is now a pure passthrough to native origPc without touching
+            //     SafeStringBase::vtable[2] or allocating scope slots.
             {
                 FakeState s0{};
                 s0.r[14] = 0x004C4A50U;
                 uint32_t next = 0U;
                 Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, s0, mem, &next) &&
                             next == eu.MapFactoryOrigPcs[0] &&
-                            s0.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc &&
-                            hooks.SafeStringActiveScopeCount() == 1U,
-                        "Scope entry 0 redirects lr to unique exit slot 0 and branches to factory");
+                            s0.r[14] == 0x004C4A50U &&
+                            hooks.SafeStringActiveScopeCount() == 0U,
+                        "Disabled scope entry passes straight through to factory PC without rewriting LR or activating scope");
                 uint32_t slotWord = 0U;
                 Require(mem.Read32(eu.SafeStringBaseAssureSlot, &slotWord) &&
-                            slotWord == AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
-                        "SafeStringBase::vtable[2] patched to accelerator inside active scope");
+                            slotWord == eu.SafeStringBaseAssurePc,
+                        "SafeStringBase::vtable[2] stays native bx lr on scope entry passthrough");
 
                 FakeState s1{};
                 s1.r[14] = 0x004D2F00U;
                 Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc + 7U * 4U,
                                           s1, mem, &next) &&
                             next == eu.MapFixedOnCreatePc &&
-                            s1.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc + 4U &&
-                            hooks.SafeStringActiveScopeCount() == 2U,
-                        "Nested scope entry allocates distinct slot 1");
+                            s1.r[14] == 0x004D2F00U &&
+                            hooks.SafeStringActiveScopeCount() == 0U,
+                        "MapFixed::onCreate scope entry passes straight through to native ARM32");
 
-                // Out-of-order exit: slot 0 exits before slot 1.
-                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc, s0, mem, &next) &&
-                            next == 0x004C4A50U && hooks.SafeStringActiveScopeCount() == 1U,
-                        "Out-of-order exit of slot 0 returns to exact origLr while keeping count=1");
-                Require(mem.Read32(eu.SafeStringBaseAssureSlot, &slotWord) &&
-                            slotWord == AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
-                        "SafeStringBase::vtable[2] stays patched while nested scope 1 is still active");
-
-                // Exit slot 1 -> restores native bx lr.
-                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc + 4U,
-                                          s1, mem, &next) &&
-                            next == 0x004D2F00U && hooks.SafeStringActiveScopeCount() == 0U &&
-                            mem.Read32(eu.SafeStringBaseAssureSlot, &slotWord) &&
-                            slotWord == eu.SafeStringBaseAssurePc,
-                        "Final scope exit restores SafeStringBase::vtable[2] to native bx lr");
-
-                // Stale mid-scope savestate restore reconciliation.
                 Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc + 8U * 4U,
                                           s0, mem, &next) &&
                             next == eu.RfindCallerVirtualPc &&
                             mem.Read32(eu.SafeStringBaseAssureSlot, &slotWord) &&
-                            slotWord == AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
-                        "RfindCallerVirtual scope entry activates SafeStringBase hook");
-                hooks.NoteStateRestored();
-                hooks.Update(mem, cfg);
-                Require(hooks.SafeStringActiveScopeCount() == 0U &&
-                            mem.Read32(eu.SafeStringBaseAssureSlot, &slotWord) &&
                             slotWord == eu.SafeStringBaseAssurePc,
-                        "NoteStateRestored + Update reconciles stale patched SafeStringBase::vtable[2]");
+                        "RfindCallerVirtual scope entry passes straight through without patching SafeStringBase::vtable[2]");
             }
-
-            // Enter a scope for SafeString acceleration calls below.
-            FakeState scopeSt{};
-            scopeSt.r[14] = 0x004C4A50U;
-            uint32_t scopeNext = 0U;
-            Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc,
-                                      scopeSt, mem, &scopeNext),
-                    "Enter scope for SafeString unit tests");
 
             // Unrecognized caller lr passes through as exact `bx lr`.
             {
@@ -11893,12 +11895,6 @@ int main() {
                         "MapFieldInclude returns 0 on miss and jumps directly to cmp r0, #0");
             }
 
-            // Close active scope cleanly.
-            Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc,
-                                      scopeSt, mem, &scopeNext) &&
-                        hooks.SafeStringActiveScopeCount() == 0U,
-                    "Final test scope exits cleanly");
-
             // 2e) Archive::getFile direct vtable accelerator: dot prefix, named prefix,
             //     collision chain, miss (leaves *outSize untouched), inverted range (writes 0),
             //     null outSize, and oversized path fallback.
@@ -12106,267 +12102,82 @@ int main() {
                 AlbwRuntimeConfig roCfg{};
                 roHooks.Update(updateMem, roCfg);
                 Require(roHooks.GetStats().SafeStringAccelVerified &&
-                            roHooks.GetStats().SafeStringAccelPatched,
-                        "SafeStringAccel verifies and patches via NativeA32Memory-backed TitleCheatMemory");
+                            !roHooks.GetStats().SafeStringAccelPatched,
+                        "SafeStringAccel verifies cleanly with Whole-AOT-exit hooks disabled under NativeA32Memory TitleCheatMemory");
 
-                FakeState rs{};
-                rs.r[14] = 0x004C4A50U;
-                uint32_t rNext = 0U;
-                Require(roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, rs, execMem, &rNext) &&
-                            rNext == eu.MapFactoryOrigPcs[0] &&
-                            rs.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc &&
-                            roHooks.SafeStringActiveScopeCount() == 1U &&
-                            hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
-                                AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
-                        "Scope entry patches .rodata SafeStringBase::vtable[2] even under read-only MemoryBus TitleCheatMemory");
-                Require(roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc, rs, execMem, &rNext) &&
-                            rNext == 0x004C4A50U && roHooks.SafeStringActiveScopeCount() == 0U &&
-                            hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) == eu.SafeStringBaseAssurePc,
-                        "Scope exit restores .rodata SafeStringBase::vtable[2] cleanly under read-only MemoryBus TitleCheatMemory");
-                const auto roSs = roHooks.GetSafeStringAccelStats();
-                Require(roSs.ScopeOverflowPassthroughs == 0U && roSs.ScopeWriteFallbackHits == 2U,
-                        "Read-only MemoryBus scope entry/exit records 0 overflow passthroughs and 2 host-write fallback hits");
-
-                // 2g) Critical P0 savestate regression (Bug 1): saving a savestate mid-scope
-                //     (including sparse/nested slots), restoring via NoteStateRestoredWithBlob,
-                //     running Update/SyncPatches (re-capturing mHostWriteContext and preserving
-                //     SafeStringBaseAssureSlot == kSafeStringAccelHookPc while active), and
-                //     returning through ExecuteScopeExit (0xFFFF01A0+) restores exact OrigLr
-                //     and reverts SafeStringBaseAssureSlot via host-write fallback cleanly!
+                // 2g) Legacy mid-scope savestate backwards-compatibility: a legacy savestate blob
+                //     saved mid-scope (sparse slots {0, 2}, SafeStringBase::vtable[2] previously
+                //     patched to kSafeStringAccelHookPc) restores cleanly, SyncPatches reconciles
+                //     SafeStringBase::vtable[2] back to native bx lr immediately, and ExecuteScopeExit
+                //     unwinds exact OrigLr (including odd Thumb bit) under read-only MemoryBus!
                 {
-                    FakeState sc0{};
-                    FakeState sc1{};
-                    FakeState sc2{};
-                    sc0.r[14] = 0x004C4A50U;
-                    sc1.r[14] = 0x004D2F00U;
-                    sc2.r[14] = 0x004E1121U; // odd Thumb-style LR bit must also round-trip
-                    uint32_t scNext = 0U;
-                    Require(roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, sc0, execMem, &scNext) &&
-                                sc0.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc + 0U * 4U &&
-                                roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc + 7U * 4U, sc1, execMem, &scNext) &&
-                                sc1.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc + 1U * 4U &&
-                                roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc + 8U * 4U, sc2, execMem, &scNext) &&
-                                sc2.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc + 2U * 4U &&
-                                roHooks.SafeStringActiveScopeCount() == 3U,
-                            "Enter 3 concurrent SafeString scopes before mid-scope savestate capture");
-                    // Exit slot 1 out-of-order so sparse slots {0, 2} remain active in savestate.
-                    Require(roHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc + 1U * 4U, sc1, execMem, &scNext) &&
-                                scNext == 0x004D2F00U &&
-                                roHooks.SafeStringActiveScopeCount() == 2U &&
-                                hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
-                                    AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
-                            "Sparse active scopes {0, 2} keep SafeStringBase::vtable[2] patched before savestate");
+                    hostView.Backing.PutU32(eu.SafeStringBaseAssureSlot,
+                                            AlbwSafeStringAccelerator::kSafeStringAccelHookPc);
+                    std::array<uint8_t, AlbwRuntimeHooks::kStateBlobHeaderSize +
+                                            AlbwSafeStringAccelerator::kScopeStateSize>
+                        scopeBlob{};
+                    StarboardCtr::WriteLe32(scopeBlob.data() + 0U, AlbwRuntimeHooks::kStateBlobMagic);
+                    StarboardCtr::WriteLe32(scopeBlob.data() + 4U, AlbwRuntimeHooks::kStateBlobVersion);
+                    StarboardCtr::WriteLe32(scopeBlob.data() + 8U, AlbwRuntimeHooks::kStateBlobFlagScope);
+                    uint8_t* sp = scopeBlob.data() + AlbwRuntimeHooks::kStateBlobHeaderSize;
+                    StarboardCtr::WriteLe32(sp + 0U, AlbwSafeStringAccelerator::kScopeStateMagic);
+                    StarboardCtr::WriteLe32(sp + 4U, AlbwSafeStringAccelerator::kScopeStateVersion);
+                    StarboardCtr::WriteLe16(sp + 8U, 2U); // activeCount = 2
+                    StarboardCtr::WriteLe16(sp + 10U, static_cast<uint16_t>((1U << 0U) | (1U << 2U)));
+                    StarboardCtr::WriteLe32(sp + 12U + 0U * 4U, 0x004C4A50U);
+                    StarboardCtr::WriteLe32(sp + 12U + 2U * 4U, 0x004E1121U);
+                    const size_t scopeBlobLen = scopeBlob.size();
 
-                    std::array<uint8_t, 512U> scopeBlob{};
-                    const size_t scopeBlobLen = roHooks.SaveStateBlob(scopeBlob.data(), scopeBlob.size());
-                    Require(scopeBlobLen == AlbwRuntimeHooks::kStateBlobHeaderSize +
-                                                AlbwSafeStringAccelerator::kScopeStateSize &&
-                                scopeBlobLen <= 512U,
-                            "Mid-scope SaveStateBlob writes exact 88-byte versioned scope payload");
-
-                    // Restore into a brand-new AlbwRuntimeHooks (simulating cold savestate load).
                     AlbwRuntimeHooks restoredRoHooks{};
                     restoredRoHooks.NoteStateRestoredWithBlob(scopeBlob.data(), scopeBlobLen);
                     Require(restoredRoHooks.SafeStringActiveScopeCount() == 2U,
-                            "NoteStateRestoredWithBlob restores exact active scope count (2)");
+                            "NoteStateRestoredWithBlob restores legacy mid-scope active count (2)");
 
-                    // SyncPatches immediately after restore must preserve SafeStringBaseAssureSlot
-                    // as kSafeStringAccelHookPc AND re-capture mHostWriteContext/mHostWriteBytesFn.
+                    // SyncPatches immediately reconciles SafeStringBase::vtable[2] back to native bx lr.
                     restoredRoHooks.Update(updateMem, roCfg);
                     Require(restoredRoHooks.GetStats().SafeStringAccelVerified &&
                                 restoredRoHooks.SafeStringActiveScopeCount() == 2U &&
                                 hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
-                                    AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
-                            "SyncPatches after mid-scope restore keeps SafeStringBase::vtable[2] patched while scopes active");
+                                    eu.SafeStringBaseAssurePc,
+                            "SyncPatches after legacy mid-scope restore reconciles SafeStringBase::vtable[2] back to native bx lr");
 
-                    // Exit slot 2 (0xFFFF01A8) via read-only MemoryBus -> exact Thumb LR restored,
-                    // SafeStringBaseAssureSlot remains patched while slot 0 is still active.
+                    // Exit restored sparse slots 2 and 0 via read-only MemoryBus -> exact OrigLr unwound!
                     FakeState ex2{};
                     uint32_t exNext = 0U;
                     Require(restoredRoHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc + 2U * 4U,
                                                         ex2, execMem, &exNext) &&
                                 exNext == 0x004E1121U &&
-                                restoredRoHooks.SafeStringActiveScopeCount() == 1U &&
-                                hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
-                                    AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
-                            "Restored sparse slot 2 exit returns exact OrigLr while keeping hook active for slot 0");
+                                restoredRoHooks.SafeStringActiveScopeCount() == 1U,
+                            "Restored legacy sparse slot 2 exit returns exact OrigLr (including Thumb bit)");
 
-                    // Exit slot 0 (0xFFFF01A0) via read-only MemoryBus -> exact OrigLr restored AND
-                    // SafeStringBaseAssureSlot reverted cleanly via re-captured host-write fallback!
                     FakeState ex0{};
                     Require(restoredRoHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc,
                                                         ex0, execMem, &exNext) &&
                                 exNext == 0x004C4A50U &&
                                 restoredRoHooks.SafeStringActiveScopeCount() == 0U &&
                                 hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
-                                    eu.SafeStringBaseAssurePc &&
-                                restoredRoHooks.GetSafeStringAccelStats().ScopeWriteFallbackHits == 1U,
-                            "Restored slot 0 exit returns exact OrigLr and reverts SafeStringBase::vtable[2] via re-captured host-write fallback");
-                    Require(restoredRoHooks.SaveStateBlob(scopeBlob.data(), scopeBlob.size()) == 0U,
-                            "After draining restored scopes, SaveStateBlob returns 0 bytes");
-
-                    // Verify TitleCheatsProvider SaveStateBlob / NoteStateRestoredWithBlob wiring end-to-end.
-                    const auto prov = MakeAlbwCheatsProvider();
-                    prov.NoteStateRestored();
-                    prov.Update(updateMem);
-                    std::array<uint32_t, 16> pRegs{};
-                    pRegs[14] = 0x004C9990U;
-                    StarboardCtr::TitleCheatGuestState pGuest{pRegs.data()};
-                    uint32_t pNext = 0U;
-                    Require(prov.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, pGuest, execMem, &pNext) &&
-                                pRegs[14] == AlbwSafeStringAccelerator::kScopeExitBasePc,
-                            "Provider bridge enters SafeString scope");
-                    const size_t pLen = prov.SaveStateBlob(scopeBlob.data(), scopeBlob.size());
-                    Require(pLen == scopeBlobLen,
-                            "provider.SaveStateBlob captures active SafeString scope blob");
-                    prov.NoteStateRestoredWithBlob(scopeBlob.data(), pLen);
-                    prov.Update(updateMem);
-                    Require(hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
-                                AlbwSafeStringAccelerator::kSafeStringAccelHookPc,
-                            "provider.NoteStateRestoredWithBlob + Update keeps SafeStringBase::vtable[2] patched");
-                    Require(prov.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc, pGuest, execMem, &pNext) &&
-                                pNext == 0x004C9990U &&
-                                hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
                                     eu.SafeStringBaseAssurePc,
-                            "provider.ExecuteHook exits restored scope to exact OrigLr and reverts vtable[2]");
+                            "Restored legacy slot 0 exit returns exact OrigLr and leaves SafeStringBase::vtable[2] native");
+                    Require(restoredRoHooks.SaveStateBlob(scopeBlob.data(), scopeBlob.size()) == 0U,
+                            "After draining restored legacy scopes, SaveStateBlob returns 0 bytes");
 
-                    // Legacy v0.2.0 empty blob and malformed scope blobs fail closed cleanly.
-                    Require(prov.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, pGuest, execMem, &pNext),
-                            "Re-enter scope before legacy/corrupt restore check");
-                    prov.NoteStateRestoredWithBlob(nullptr, 0U);
-                    prov.Update(updateMem);
-                    Require(hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
-                                eu.SafeStringBaseAssurePc &&
-                                prov.SaveStateBlob(scopeBlob.data(), scopeBlob.size()) == 0U,
-                            "Legacy v0.2.0 empty blob resets scopes and reconciles SafeStringBase::vtable[2] cleanly");
-
-                    // Corrupt activeCount mismatch inside scope payload fails closed.
-                    std::array<uint8_t, 512U> badScope = scopeBlob;
+                    // Corrupt activeCount mismatch inside legacy scope payload fails closed.
+                    auto badScope = scopeBlob;
                     badScope[AlbwRuntimeHooks::kStateBlobHeaderSize + 8U] ^= 0x04U;
                     restoredRoHooks.NoteStateRestoredWithBlob(badScope.data(), scopeBlobLen);
                     Require(restoredRoHooks.SafeStringActiveScopeCount() == 0U,
                             "Corrupt scope activeCount mismatch fails closed with 0 active scopes");
 
-                    // Combined mid-scope + mid-A17-Gulley-walk blob (132 bytes <= 512) round-trips cleanly.
-                    {
-                        constexpr uint32_t kCStageMgr = 0x0B600000U;
-                        constexpr uint32_t kCEventMgr = 0x0B601000U;
-                        constexpr uint32_t kCRailMgr = 0x0B610000U;
-                        constexpr uint32_t kCRailInner = 0x0B611000U;
-                        constexpr uint32_t kCRailsArr = 0x0B630000U;
-                        constexpr uint32_t kCRail7 = 0x0B631000U;
-                        constexpr uint32_t kCRail7Pts = 0x0B631100U;
-                        constexpr uint32_t kCRail7Pt0 = 0x0B631200U;
-                        constexpr uint32_t kCRail7Pt1 = 0x0B631240U;
-                        constexpr uint32_t kCRail8 = 0x0B632000U;
-                        constexpr uint32_t kCRail8Pts = 0x0B632100U;
-                        constexpr uint32_t kCRail8Pt0 = 0x0B632200U;
-                        constexpr uint32_t kCRail8Pt1 = 0x0B632240U;
-                        constexpr uint32_t kCFlow = 0x0B640000U;
-                        constexpr uint32_t kCN8 = 0x0B640200U;
-                        constexpr uint32_t kCN7 = 0x0B640210U;
-                        constexpr uint32_t kCN5 = 0x0B640220U;
-                        constexpr uint32_t kCN9 = 0x0B640230U;
-                        static constexpr std::array<uint32_t, 8> kCFlowPrologue{{
-                            0xE92D4070U, 0xE1A04000U, 0xE59000F0U, 0xE24DD008U,
-                            0xE3A05000U, 0xE1D010BAU, 0xE3510033U, 0x379FF101U,
-                        }};
-                        hostView.Backing.PutU32(eu.FlowRunnerIsEventDoneVtableSlot, eu.FlowRunnerIsEventDoneOrigPc);
-                        for (size_t wi = 0U; wi < kCFlowPrologue.size(); ++wi) {
-                            hostView.Backing.PutU32(eu.FlowRunnerIsEventDoneOrigPc + static_cast<uint32_t>(wi) * 4U,
-                                                    kCFlowPrologue[wi]);
-                        }
-                        hostView.Backing.PutU32(eu.StageMgrStaticPtr, kCStageMgr);
-                        hostView.Backing.PutU8(kCStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
-                        hostView.Backing.PutS32(kCStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 17);
-                        hostView.Backing.PutU32(eu.EventMgrStaticPtr, kCEventMgr);
-                        hostView.Backing.PutS32(kCEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 1);
-                        hostView.Backing.PutU32(eu.RailMgrStaticPtr, kCRailMgr);
-                        hostView.Backing.PutU32(kCRailMgr + AlbwRuntimeHooks::kRailMgrInnerOffset, kCRailInner);
-                        hostView.Backing.PutU32(kCRailInner + AlbwRuntimeHooks::kRailMgrArrayOffset + 0U, 10U);
-                        hostView.Backing.PutU32(kCRailInner + AlbwRuntimeHooks::kRailMgrArrayOffset + 8U, kCRailsArr);
-                        hostView.Backing.PutU32(kCRailsArr + 7U * 4U, kCRail7);
-                        hostView.Backing.PutU32(kCRailsArr + 8U * 4U, kCRail8);
-                        hostView.Backing.PutU32(kCRail7 + AlbwRuntimeHooks::kRailPointCountOffset, 2U);
-                        hostView.Backing.PutU32(kCRail7 + AlbwRuntimeHooks::kRailPointsPtrOffset, kCRail7Pts);
-                        hostView.Backing.PutU32(kCRail7Pts + 0U, kCRail7Pt0);
-                        hostView.Backing.PutU32(kCRail7Pts + 4U, kCRail7Pt1);
-                        hostView.Backing.PutF32(kCRail7Pt0 + 0x18U, -27.0F);
-                        hostView.Backing.PutF32(kCRail7Pt0 + 0x1CU, 0.0F);
-                        hostView.Backing.PutF32(kCRail7Pt0 + 0x20U, 26.0F);
-                        hostView.Backing.PutF32(kCRail7Pt1 + 0x18U, -26.0F);
-                        hostView.Backing.PutF32(kCRail7Pt1 + 0x1CU, 0.0F);
-                        hostView.Backing.PutF32(kCRail7Pt1 + 0x20U, 26.0F);
-                        hostView.Backing.PutU32(kCRail8 + AlbwRuntimeHooks::kRailPointCountOffset, 2U);
-                        hostView.Backing.PutU32(kCRail8 + AlbwRuntimeHooks::kRailPointsPtrOffset, kCRail8Pts);
-                        hostView.Backing.PutU32(kCRail8Pts + 0U, kCRail8Pt0);
-                        hostView.Backing.PutU32(kCRail8Pts + 4U, kCRail8Pt1);
-                        hostView.Backing.PutF32(kCRail8Pt0 + 0x18U, -28.0F);
-                        hostView.Backing.PutF32(kCRail8Pt0 + 0x1CU, 0.0F);
-                        hostView.Backing.PutF32(kCRail8Pt0 + 0x20U, 29.5F);
-                        hostView.Backing.PutF32(kCRail8Pt1 + 0x18U, -29.0F);
-                        hostView.Backing.PutF32(kCRail8Pt1 + 0x1CU, 0.0F);
-                        hostView.Backing.PutF32(kCRail8Pt1 + 0x20U, 29.5F);
-                        for (const uint32_t nb : {kCN8, kCN7, kCN5, kCN9}) {
-                            for (uint32_t off = 0U; off < 12U; ++off) {
-                                hostView.Backing.PutU8(nb + off, 0U);
-                            }
-                        }
-                        hostView.Backing.PutU8(kCN8 + 0U, 3U);
-                        hostView.Backing.PutU32(kCN8 + 4U, 0x01250007U);
-                        hostView.Backing.PutU16(kCN8 + 10U, 8U);
-                        hostView.Backing.PutU8(kCN7 + 0U, 3U);
-                        hostView.Backing.PutU32(kCN7 + 4U, 45U);
-                        hostView.Backing.PutU16(kCN7 + 10U, 15U);
-                        hostView.Backing.PutU8(kCN5 + 0U, 3U);
-                        hostView.Backing.PutU32(kCN5 + 4U, 0x25010008U);
-                        hostView.Backing.PutU16(kCN5 + 10U, 10U);
-                        hostView.Backing.PutU8(kCN9 + 0U, 1U);
-
-                        AlbwRuntimeHooks bothHooks{};
-                        bothHooks.Update(updateMem, roCfg);
-                        FakeState bs{};
-                        bs.r[14] = 0x004C7770U;
-                        uint32_t bNext = 0U;
-                        Require(bothHooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc, bs, execMem, &bNext),
-                                "Combined blob test enters SafeString scope");
-                        FakeState bf{};
-                        bf.r[0] = kCFlow;
-                        hostView.Backing.PutU32(kCFlow + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kCN8);
-                        Require(bothHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, bf, execMem, &bNext),
-                                "Combined blob test arms A17 Gulley");
-                        hostView.Backing.PutU32(kCFlow + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kCN7);
-                        Require(bothHooks.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, bf, execMem, &bNext),
-                                "Combined blob test enters A17 Gulley walk");
-
-                        std::array<uint8_t, 512U> bothBlob{};
-                        const size_t bothLen = bothHooks.SaveStateBlob(bothBlob.data(), bothBlob.size());
-                        Require(bothLen == AlbwRuntimeHooks::kMaxStateBlobSize && bothLen == 132U,
-                                "Combined Scope + A17 Gulley savestate blob serializes exact 132 bytes");
-
-                        AlbwRuntimeHooks bothRestored{};
-                        bothRestored.NoteStateRestoredWithBlob(bothBlob.data(), bothLen);
-                        bothRestored.Update(updateMem, roCfg);
-                        Require(bothRestored.SafeStringActiveScopeCount() == 1U &&
-                                    hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
-                                        AlbwSafeStringAccelerator::kSafeStringAccelHookPc &&
-                                    bothRestored.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc, bs, execMem, &bNext) &&
-                                    bNext == 0x004C7770U &&
-                                    bothRestored.SafeStringActiveScopeCount() == 0U &&
-                                    hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) == eu.SafeStringBaseAssurePc,
-                                "Combined blob restores SafeString scope cleanly alongside A17 Gulley");
-                        hostView.Backing.PutU32(kCFlow + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kCN5);
-                        Require(bothRestored.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, bf, execMem, &bNext) &&
-                                    hostView.Backing.GetU32(kCN7 + 4U) == 45U &&
-                                    hostView.Backing.GetU16(kCN7 + 10U) == 15U &&
-                                    ApproxEqual(std::bit_cast<float>(hostView.Backing.GetU32(kCRail7Pt0 + 0x18U)), -27.0F),
-                                "Combined blob restores A17 Gulley node[7] and Rail 7 cleanly");
-                        hostView.Backing.PutU32(kCFlow + AlbwRuntimeHooks::kFlowRunnerNodePtrOffset, kCN9);
-                        Require(bothRestored.ExecuteHook(AlbwRuntimeHooks::kFlowEventDoneHookPc, bf, execMem, &bNext) &&
-                                    ApproxEqual(std::bit_cast<float>(hostView.Backing.GetU32(kCRail8Pt1 + 0x18U)), -29.0F) &&
-                                    bothRestored.SaveStateBlob(bothBlob.data(), bothBlob.size()) == 0U,
-                                "Combined blob restores A17 Gulley Rail 8 cleanly and drains blob to 0 bytes");
-                    }
+                    // Legacy v0.2.0 empty blob reconciles patched vtable[2] cleanly.
+                    const auto prov = MakeAlbwCheatsProvider();
+                    hostView.Backing.PutU32(eu.SafeStringBaseAssureSlot,
+                                            AlbwSafeStringAccelerator::kSafeStringAccelHookPc);
+                    prov.NoteStateRestoredWithBlob(nullptr, 0U);
+                    prov.Update(updateMem);
+                    Require(hostView.Backing.GetU32(eu.SafeStringBaseAssureSlot) ==
+                                eu.SafeStringBaseAssurePc &&
+                                prov.SaveStateBlob(scopeBlob.data(), scopeBlob.size()) == 0U,
+                            "Legacy v0.2.0 empty blob reconciles SafeStringBase::vtable[2] cleanly");
                     prov.NoteStateRestored();
                 }
             }
@@ -12429,11 +12240,30 @@ int main() {
             const auto st = hooks.GetStats();
             const auto ss = hooks.GetSafeStringAccelStats();
             Require(st.SignatureMatches && st.SafeStringAccelVerified &&
-                        ss.SarcSlotAPatched && ss.SarcSlotBPatched &&
-                        ss.ArchiveGetFileSlotAPatched && ss.ArchiveGetFileSlotBPatched &&
-                        ss.ScopeHooksPatched >= 5U && st.FieldMapCalcHookPatched &&
+                        !st.SafeStringAccelPatched &&
+                        !ss.SarcSlotAPatched && !ss.SarcSlotBPatched &&
+                        !ss.ArchiveGetFileSlotAPatched && !ss.ArchiveGetFileSlotBPatched &&
+                        ss.ScopeHooksPatched == 0U && st.FieldMapCalcHookPatched &&
                         st.FlowEventDoneHookPatched,
-                    "Real ALBW code.bin passes full SafeString + Archive::getFile fingerprint verification, vtable patching, FieldMap::calc, and FlowRunner::isEventDone hooks");
+                    "Real ALBW code.bin passes fingerprint verification with Whole-AOT-exit SafeString/Sarc/Archive hooks disabled, plus FieldMap::calc and FlowRunner::isEventDone hooks");
+            // Verify CameraLimitAreaBox::vtable[3] prologue across every retail region.
+            const AlbwBuildInfo* matchedBuild = nullptr;
+            for (const AlbwBuildInfo& kb : kAlbwKnownBuilds) {
+                if (kb.Region == st.Region) {
+                    matchedBuild = &kb;
+                    break;
+                }
+            }
+            uint32_t camBoxVt3 = 0U;
+            uint32_t w0 = 0U, w1 = 0U, w2 = 0U, w3 = 0U;
+            Require(matchedBuild != nullptr &&
+                        flat.Read32(matchedBuild->CameraLimitAreaBoxVtable + 0x0CU, &camBoxVt3) &&
+                        matchedBuild->Segments.IsTextAddress(camBoxVt3) &&
+                        flat.Read32(camBoxVt3 + 0x00U, &w0) && w0 == 0xE92D4030U &&
+                        flat.Read32(camBoxVt3 + 0x04U, &w1) && w1 == 0xE1A04000U &&
+                        flat.Read32(camBoxVt3 + 0x08U, &w2) && w2 == 0xE1A05001U &&
+                        flat.Read32(camBoxVt3 + 0x0CU, &w3) && w3 == 0xED2D8B02U,
+                    "Real ALBW code.bin verifies CameraLimitAreaBox::vtable[3] prologue exact match");
             // Savestate load simulation: FieldMap::vtable[3] is already patched to kFieldMapCalcHookPc
             // inside the loaded RAM snapshot. NoteStateRestored() + Update() must recover origPc from
             // kAlbwKnownBuilds.FieldMapCalcOrigPc without crashing or leaving the hook uninitialized.
@@ -12442,39 +12272,16 @@ int main() {
             const auto stAfterRestore = hooks.GetStats();
             Require(stAfterRestore.SignatureMatches && stAfterRestore.FieldMapCalcHookPatched &&
                         stAfterRestore.FlowEventDoneHookPatched &&
-                        stAfterRestore.SafeStringAccelVerified,
-                    "Real ALBW code.bin recovers FieldMap::calc, FlowRunner::isEventDone, and SafeString hooks cleanly after savestate restore");
-            // Mid-scope savestate blob round-trip on real retail code.bin.
-            {
-                FakeState rSc{};
-                rSc.r[14] = 0x004C4A50U;
-                uint32_t rNext = 0U;
-                Require(hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeEntryBasePc + 7U * 4U,
-                                          rSc, flat, &rNext) &&
-                            rSc.r[14] == AlbwSafeStringAccelerator::kScopeExitBasePc &&
-                            hooks.SafeStringActiveScopeCount() == 1U,
-                        "Real ALBW code.bin enters MapFixed::onCreate scope cleanly");
-                std::array<uint8_t, 512U> realBlob{};
-                const size_t realBlobLen = hooks.SaveStateBlob(realBlob.data(), realBlob.size());
-                Require(realBlobLen == AlbwRuntimeHooks::kStateBlobHeaderSize +
-                                           AlbwSafeStringAccelerator::kScopeStateSize,
-                        "Real ALBW code.bin serializes mid-scope savestate blob");
-                hooks.NoteStateRestoredWithBlob(realBlob.data(), realBlobLen);
-                hooks.Update(flat, cfg);
-                Require(hooks.SafeStringActiveScopeCount() == 1U &&
-                            hooks.ExecuteHook(AlbwSafeStringAccelerator::kScopeExitBasePc,
-                                              rSc, flat, &rNext) &&
-                            rNext == 0x004C4A50U &&
-                            hooks.SafeStringActiveScopeCount() == 0U,
-                        "Real ALBW code.bin restores mid-scope savestate blob and returns to exact OrigLr");
-            }
-            std::printf("ALBW_REAL_CODE_BIN_TEST region=%s fieldmap=%d flow=%d safestring=%d arch=%d scope_hooks=%u\n",
+                        stAfterRestore.SafeStringAccelVerified &&
+                        !stAfterRestore.SafeStringAccelPatched,
+                    "Real ALBW code.bin recovers FieldMap::calc, FlowRunner::isEventDone, and SafeString state cleanly after savestate restore");
+            std::printf("ALBW_REAL_CODE_BIN_TEST region=%s fieldmap=%d flow=%d safestring_verified=%d exit_hooks=%u camlimit_vt3=0x%08X\n",
                         AlbwBuildRegionName(stAfterRestore.Region),
                         stAfterRestore.FieldMapCalcHookPatched ? 1 : 0,
                         stAfterRestore.FlowEventDoneHookPatched ? 1 : 0,
                         stAfterRestore.SafeStringAccelVerified ? 1 : 0,
-                        (ss.ArchiveGetFileSlotAPatched && ss.ArchiveGetFileSlotBPatched) ? 1 : 0,
-                        ss.ScopeHooksPatched);
+                        ss.ScopeHooksPatched,
+                        camBoxVt3);
         }
     }
 
@@ -12706,6 +12513,56 @@ int main() {
                     postSyncRanges.size() == warmRanges.size(),
                 "PlanAlbwBootRomFsWarm does not double-skip post-sync hotspots when LocateFile filters MemoryBuffer files");
 
+        // 2c) Stage 3 priority fix: active language ONLY + all FieldLight (with central Hyrule
+        //     FieldLight15..28, 34, 35 at the very front!) MUST warm strictly BEFORE Jack.bcsar
+        //     and BEFORE unused language packs!
+        {
+            SynthRomFs prio{};
+            prio.Files.push_back({"EU_English/Message.szs", 1000U, std::vector<uint8_t>(256U, 1U), false});
+            prio.Files.push_back({"EU_French/Message.szs", 2000U, std::vector<uint8_t>(256U, 2U), false});
+            prio.Files.push_back({"EU_German/Message.szs", 3000U, std::vector<uint8_t>(256U, 3U), false});
+            prio.Files.push_back({"World/Sound/Jack.bcsar", 4000U, std::vector<uint8_t>(1024U, 4U), false});
+            prio.Files.push_back({"Archive/FieldLight1.szs", 5000U, std::vector<uint8_t>(256U, 5U), false});
+            prio.Files.push_back({"Archive/FieldLight15.szs", 6000U, std::vector<uint8_t>(256U, 6U), false});
+            prio.Files.push_back({"Archive/FieldLight34.szs", 7000U, std::vector<uint8_t>(256U, 7U), false});
+
+            StarboardCtr::TitleRomFsReader prioReader = reader;
+            prioReader.Context = &prio;
+
+            auto indexOf = [](const std::vector<StarboardCtr::TitleRomFsWarmRange>& ranges,
+                              uint64_t off) -> int {
+                for (size_t i = 0U; i < ranges.size(); ++i) {
+                    if (ranges[i].AbsoluteOffset == off) return static_cast<int>(i);
+                }
+                return -1;
+            };
+
+            // English active: EU_English -> FieldLight15 -> FieldLight34 -> FieldLight1 -> Jack -> EU_French/EU_German.
+            std::vector<StarboardCtr::TitleRomFsWarmRange> enRanges;
+            (void)PlanAlbwBootRomFsWarmRanges(prioReader, enRanges, &syncPrefixBytes, 0U, 64ULL * 1024ULL, "en");
+            const int iEn = indexOf(enRanges, 1000U);
+            const int iFr = indexOf(enRanges, 2000U);
+            const int iDe = indexOf(enRanges, 3000U);
+            const int iJack = indexOf(enRanges, 4000U);
+            const int iFl1 = indexOf(enRanges, 5000U);
+            const int iFl15 = indexOf(enRanges, 6000U);
+            const int iFl34 = indexOf(enRanges, 7000U);
+            Require(iEn >= 0 && iFl15 >= 0 && iFl34 >= 0 && iFl1 >= 0 &&
+                        iJack >= 0 && iFr >= 0 && iDe >= 0 &&
+                        iEn < iFl15 && iFl15 < iFl34 && iFl34 < iFl1 &&
+                        iFl1 < iJack && iJack < iFr && iJack < iDe,
+                    "English warm queue puts EU_English + central FieldLight15/34 + outer FieldLight1 strictly BEFORE Jack.bcsar and unused languages");
+
+            // German active: EU_German warms first, EU_English & EU_French defer AFTER Jack.bcsar!
+            std::vector<StarboardCtr::TitleRomFsWarmRange> deRanges;
+            (void)PlanAlbwBootRomFsWarmRanges(prioReader, deRanges, &syncPrefixBytes, 0U, 64ULL * 1024ULL, "de");
+            Require(indexOf(deRanges, 3000U) < indexOf(deRanges, 6000U) &&
+                        indexOf(deRanges, 6000U) < indexOf(deRanges, 4000U) &&
+                        indexOf(deRanges, 4000U) < indexOf(deRanges, 1000U) &&
+                        indexOf(deRanges, 4000U) < indexOf(deRanges, 2000U),
+                    "German warm queue prioritizes EU_German + FieldLight15 before Jack.bcsar and defers unused EU_English/EU_French");
+        }
+
         // 3) Optional real romfs.bin verification via env var (zero hardcoded host paths in git).
         if (const char* romfsEnv = std::getenv("ALBW_TEST_ROMFS_BIN");
             romfsEnv != nullptr && romfsEnv[0] != '\0') {
@@ -12846,10 +12703,24 @@ int main() {
                 }
                 std::vector<StarboardCtr::TitleRomFsWarmRange> wr;
                 uint64_t syncPref = 999U;
-                const auto wst = PlanAlbwBootRomFsWarmRanges(realReader, wr, &syncPref, b, wb);
+                const auto wst = PlanAlbwBootRomFsWarmRanges(realReader, wr, &syncPref, b, wb, "en");
                 Require(syncPref == 0U && wst.RangesPlanned > 0U && wst.BytesPlanned <= wb &&
                             wst.FilesSkippedSyncResident == st.FilesLoaded,
                         "Real romfs.bin warm plan skips exact sync-resident files and fits within RAM-tiered warm budget");
+                if (b == kAlbwRomFsPreloadBudgetFullBytes) {
+                    uint64_t fl15Off = 0U, fl15Sz = 0U, jackOff = 0U, jackSz = 0U;
+                    Require(realReader.LocateFile(realReader.Context, "Archive/FieldLight15.szs", &fl15Off, &fl15Sz) &&
+                                realReader.LocateFile(realReader.Context, "World/Sound/Jack.bcsar", &jackOff, &jackSz),
+                            "Real romfs.bin locates FieldLight15.szs and Jack.bcsar");
+                    int fl15Idx = -1;
+                    int jackIdx = -1;
+                    for (size_t ri = 0U; ri < wr.size(); ++ri) {
+                        if (wr[ri].AbsoluteOffset == fl15Off) fl15Idx = static_cast<int>(ri);
+                        if (wr[ri].AbsoluteOffset == jackOff) jackIdx = static_cast<int>(ri);
+                    }
+                    Require(fl15Idx >= 0 && jackIdx >= 0 && fl15Idx < jackIdx,
+                            "Real romfs.bin warms FieldLight15.szs strictly BEFORE World/Sound/Jack.bcsar");
+                }
                 std::printf("ALBW_REAL_ROMFS_TEST sync=%lluMiB(%zu,%.2fMiB) warm=%lluMiB(%zu,%.2fMiB) jack=%d fl16=%d\n",
                             static_cast<unsigned long long>(b >> 20U), st.FilesLoaded,
                             static_cast<double>(st.BytesLoaded) / (1024.0 * 1024.0),
@@ -12917,6 +12788,167 @@ int main() {
                 stepCam(hDgn, vfCfg);
                 Require(ApproxEqual(hDgn.SmoothDistScale(), 1.0F / 0.70F, 0.002F),
                         "Very Far (0.70x) in dungeons keeps full 0.70x zoom");
+            }
+        }
+
+        // 1b) 5-Region-Safe Indoor & Dungeon Southern Camera Clamp via CameraLimitAreaMgr:
+        //     large dungeon rooms & spacious interiors keep full Very Far (0.70x) with clean
+        //     rigid northward clamping near the southern doorway (zero whole-room zoom-in!),
+        //     tiny single-screen houses center + minimally tighten zoom (capped at 0.80x),
+        //     unbounded +-5000 sentinel stays untouched, overlapping boxes pick smallest XZ area,
+        //     hard room-change cuts (> 4.0u) snap cleanly on frame 1, and corrupted vt[3] fails closed.
+        {
+            SyntheticAlbw lim(0U);
+            const AlbwBuildInfo& euB = AlbwRuntimeHooks::kKnownBuilds[0];
+            constexpr uint32_t kCamBoxVt3Pc = 0x0037DBF8U;
+            constexpr uint32_t kCamLimitMgr = 0x0B700000U;
+            constexpr uint32_t kCamLimitEntries = 0x0B700100U;
+            constexpr uint32_t kBox0 = 0x0B701000U;
+            constexpr uint32_t kActor0 = 0x0B702000U;
+            constexpr uint32_t kBox1 = 0x0B703000U;
+            constexpr uint32_t kActor1 = 0x0B704000U;
+
+            // Populate verified CameraLimitAreaBox::vtable[3] prologue.
+            lim.Mem.PutU32(euB.CameraLimitAreaBoxVtable + 0x0CU, kCamBoxVt3Pc);
+            lim.Mem.PutU32(kCamBoxVt3Pc + 0x00U, 0xE92D4030U);
+            lim.Mem.PutU32(kCamBoxVt3Pc + 0x04U, 0xE1A04000U);
+            lim.Mem.PutU32(kCamBoxVt3Pc + 0x08U, 0xE1A05001U);
+            lim.Mem.PutU32(kCamBoxVt3Pc + 0x0CU, 0xED2D8B02U);
+            lim.Mem.PutU32(euB.CameraLimitAreaMgrStaticPtr, kCamLimitMgr);
+            lim.Mem.PutU32(kCamLimitMgr + AlbwRuntimeHooks::kCameraLimitAreaMgrEntriesOffset, kCamLimitEntries);
+
+            auto writeBox = [&](uint32_t slotIdx, uint32_t boxAddr, uint32_t actorAddr,
+                                float origX, float origZ,
+                                float minX, float maxX, float minZ, float maxZ) {
+                // sead::FixedObjArray<CameraLimitArea*, 64>: entries[i] -> 4-byte pool slot -> box*.
+                const uint32_t poolSlotAddr = kCamLimitMgr + 0x24U + slotIdx * 4U;
+                lim.Mem.PutU32(kCamLimitEntries + slotIdx * 4U, poolSlotAddr);
+                lim.Mem.PutU32(poolSlotAddr, boxAddr);
+                lim.Mem.PutU32(boxAddr + 0x00U, euB.CameraLimitAreaBoxVtable);
+                lim.Mem.PutU32(boxAddr + AlbwRuntimeHooks::kCameraLimitAreaBoxActorOffset, actorAddr);
+                lim.Mem.PutF32(actorAddr + AlbwRuntimeHooks::kAreaActorOriginOffset + 0U, origX);
+                lim.Mem.PutF32(actorAddr + AlbwRuntimeHooks::kAreaActorOriginOffset + 4U, 0.0F);
+                lim.Mem.PutF32(actorAddr + AlbwRuntimeHooks::kAreaActorOriginOffset + 8U, origZ);
+                lim.Mem.PutF32(boxAddr + AlbwRuntimeHooks::kCameraLimitAreaBoxMinOffset + 0U, minX);
+                lim.Mem.PutF32(boxAddr + AlbwRuntimeHooks::kCameraLimitAreaBoxMinOffset + 4U, -5000.0F);
+                lim.Mem.PutF32(boxAddr + AlbwRuntimeHooks::kCameraLimitAreaBoxMinOffset + 8U, minZ);
+                lim.Mem.PutF32(boxAddr + AlbwRuntimeHooks::kCameraLimitAreaBoxMaxOffset + 0U, maxX);
+                lim.Mem.PutF32(boxAddr + AlbwRuntimeHooks::kCameraLimitAreaBoxMaxOffset + 4U, 5000.0F);
+                lim.Mem.PutF32(boxAddr + AlbwRuntimeHooks::kCameraLimitAreaBoxMaxOffset + 8U, maxZ);
+            };
+
+            auto stepLimCam = [&](AlbwRuntimeHooks& h, const AlbwRuntimeConfig& c,
+                                  float posX, float posZ) {
+                h.Update(lim.Mem, c);
+                // Matches real ALBW House of Gales camera geometry: CameraLimitAreaBox
+                // bounds LookAtCamera::Pos (eye XZ), while At sits 3.07u north of Pos.
+                lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 0U, posX);
+                lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 4U, 25.0F);
+                lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 8U, posZ);
+                lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 0U, posX);
+                lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 4U, 1.5F);
+                lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 8U, posZ - 3.07F);
+                lim.Mem.PutF32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraFovyDegOffset, 24.0F);
+                FakeState st{};
+                st.r[0] = SyntheticAlbw::kLookAtCamera;
+                st.r[14] = euB.GameCameraUpdateLookAtRetLr;
+                uint32_t nextPc = 0U;
+                Require(h.ExecuteHook(AlbwRuntimeHooks::kCameraZoomHookPc, st, lim.Mem, &nextPc),
+                        "Indoor/dungeon camera limit hook executes");
+            };
+
+            AlbwRuntimeConfig vfCfg{};
+            vfCfg.WidescreenFrustumEnabled = true;
+            vfCfg.CameraDistanceIndex = 4; // Very Far (0.70x -> 1.4286 scale)
+
+            // (a) Real House of Gales room (DungeonWind1: worldPosZ in [-9.71, +0.60], span 10.31u):
+            //     full Very Far (0.70x) preserved everywhere; center has 0 shift; south doorway
+            //     (camPos.z = +0.60, camAt.z = -2.47) shifts cleanly northward by ~2.04u so
+            //     bottom frustum never crosses native south boundary!
+            lim.Mem.PutU32(kCamLimitMgr + AlbwRuntimeHooks::kCameraLimitAreaMgrCountOffset, 1U);
+            writeBox(0U, kBox0, kActor0, 0.0F, 0.0F, -20.0F, 20.0F, -9.71F, 0.60F);
+            lim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset,
+                          static_cast<uint8_t>(kAlbwFirstDungeonWorld + 1));
+            lim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 0);
+            {
+                AlbwRuntimeHooks hGales{};
+                stepLimCam(hGales, vfCfg, 0.0F, -4.5F);
+                Require(ApproxEqual(hGales.SmoothDistScale(), 1.0F / 0.70F, 0.002F) &&
+                            ApproxEqual(hGales.SmoothEdgeShiftZ(), 0.0F, 0.002F),
+                        "House of Gales center keeps full Very Far (0.70x) with zero shift");
+
+                // Walk south to exact south doorway limit (camPos.z = +0.60, camAt.z = -2.47):
+                // full 0.70x preserved, rigid northward shift (~ -2.04u) keeps bottom void off-screen!
+                stepLimCam(hGales, vfCfg, 0.0F, 0.60F);
+                const float writtenAtZ = std::bit_cast<float>(
+                    lim.Mem.GetU32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 8U));
+                const float writtenPosZ = std::bit_cast<float>(
+                    lim.Mem.GetU32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 8U));
+                Require(ApproxEqual(hGales.SmoothDistScale(), 1.0F / 0.70F, 0.002F) &&
+                            hGales.SmoothEdgeShiftZ() < -1.5F && hGales.SmoothEdgeShiftZ() > -3.5F &&
+                            ApproxEqual(writtenPosZ, 0.60F + hGales.SmoothEdgeShiftZ(), 0.002F) &&
+                            ApproxEqual(writtenPosZ - writtenAtZ, 3.07F, 0.002F),
+                        "House of Gales south doorway preserves full 0.70x Very Far and rigidly shifts camPos+camAt northward");
+
+                // (b) Room-change / hard camera cut (> 4.0u) into room center snaps shift to 0 on frame 1!
+                stepLimCam(hGales, vfCfg, 0.0F, -4.5F);
+                Require(ApproxEqual(hGales.SmoothEdgeShiftZ(), 0.0F, 0.002F),
+                        "Hard room-change camera cut (> 4.0u) snaps indoor shift cleanly on frame 1");
+            }
+
+            // (c) Spacious IndoorLight room (22u span): keeps full Very Far (0.70x) without whole-room 0.80x zoom-in!
+            lim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 2U);
+            lim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 5);
+            writeBox(0U, kBox0, kActor0, 10.0F, -20.0F, -12.0F, 12.0F, -11.0F, 11.0F);
+            {
+                AlbwRuntimeHooks hBigInd{};
+                stepLimCam(hBigInd, vfCfg, 10.0F, -9.0F); // at worldMaxZ = -9.0
+                Require(ApproxEqual(hBigInd.SmoothDistScale(), 1.0F / 0.70F, 0.002F) &&
+                            hBigInd.SmoothEdgeShiftZ() < -1.0F,
+                        "Spacious IndoorLight room keeps full 0.70x Very Far and clamps south edge northward");
+            }
+
+            // (d) Tiny single-screen house (span 1.5u < Very Far deltaN+deltaS):
+            //     tightens zoom minimally (capped at 0.80x) and centers vertically!
+            writeBox(0U, kBox0, kActor0, 0.0F, 0.0F, -5.0F, 5.0F, -0.75F, 0.75F);
+            {
+                AlbwRuntimeHooks hTiny{};
+                stepLimCam(hTiny, vfCfg, 0.0F, 0.75F);
+                Require(hTiny.SmoothDistScale() <= (1.0F / 0.70F) - 0.01F &&
+                            hTiny.SmoothDistScale() >= (1.0F / AlbwRuntimeHooks::kIndoorMinCameraZoom) - 0.002F,
+                        "Tiny single-screen house tightens zoom minimally (capped at 0.80x)");
+            }
+
+            // (e) Unbounded +-5000 sentinel: worldMaxZ = +5000 leaves full 0.70x untouched with zero shift.
+            writeBox(0U, kBox0, kActor0, 0.0F, 0.0F, -5000.0F, 5000.0F, -5000.0F, 5000.0F);
+            {
+                AlbwRuntimeHooks hUnb{};
+                stepLimCam(hUnb, vfCfg, 0.0F, 100.0F);
+                Require(ApproxEqual(hUnb.SmoothDistScale(), 1.0F / 0.70F, 0.002F) &&
+                            ApproxEqual(hUnb.SmoothEdgeShiftZ(), 0.0F, 0.002F),
+                        "Unbounded +-5000 CameraLimitAreaBox sentinel applies zero shift and keeps full 0.70x");
+            }
+
+            // (f) Overlapping boxes select smallest XZ area box!
+            lim.Mem.PutU32(kCamLimitMgr + AlbwRuntimeHooks::kCameraLimitAreaMgrCountOffset, 2U);
+            writeBox(0U, kBox0, kActor0, 0.0F, 0.0F, -100.0F, 100.0F, -100.0F, 100.0F); // huge outer box
+            writeBox(1U, kBox1, kActor1, 0.0F, 0.0F, -15.0F, 15.0F, -10.0F, 10.0F);    // smaller inner room box
+            {
+                AlbwRuntimeHooks hOvl{};
+                stepLimCam(hOvl, vfCfg, 0.0F, 10.0F);
+                Require(ApproxEqual(hOvl.SmoothDistScale(), 1.0F / 0.70F, 0.002F) &&
+                            hOvl.SmoothEdgeShiftZ() < -1.0F,
+                        "Overlapping CameraLimitAreaBoxes pick smallest XZ area box containing camAt");
+            }
+
+            // (g) Fail-closed when CameraLimitAreaBox::vtable[3] instruction check fails -> indoor falls back to 0.80x.
+            lim.Mem.PutU32(kCamBoxVt3Pc + 0x04U, 0xE320F000U); // corrupt vt[3] word
+            {
+                AlbwRuntimeHooks hBadVt{};
+                stepLimCam(hBadVt, vfCfg, 0.0F, 10.0F);
+                Require(ApproxEqual(hBadVt.SmoothDistScale(), 1.0F / AlbwRuntimeHooks::kIndoorMinCameraZoom, 0.002F) &&
+                            ApproxEqual(hBadVt.SmoothEdgeShiftZ(), 0.0F, 0.002F),
+                        "Corrupted CameraLimitAreaBox::vtable[3] fails closed to kIndoorMinCameraZoom fallback with zero shift");
             }
         }
 

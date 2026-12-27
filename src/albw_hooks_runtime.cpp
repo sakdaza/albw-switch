@@ -522,7 +522,9 @@ bool AlbwSuppressInputFrameDelayOutOfLine() noexcept {
 void BuildAlbwBootVirtualRomFs(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles) {
-    const auto preloadStats = BuildAlbwBootVirtualRomFsFiles(reader, outFiles);
+    const std::string activeLang = StarboardCtr::TitleActiveLanguageCode();
+    const auto preloadStats = BuildAlbwBootVirtualRomFsFiles(
+        reader, outFiles, QueryAlbwRomFsPreloadBudgetBytes(), activeLang);
     std::fprintf(
         stderr,
         "ALBW_BOOT_ROMFS files=%zu bytes=%llu (%.2f MiB) budget=%llu (%.0f MiB) "
@@ -543,19 +545,21 @@ void PlanAlbwBootRomFsWarm(
     // CtrLayeredRomFs::BuildWithWarmPlan invokes PlanBootWarmRanges after
     // BuildVirtualFiles has already promoted sync-preloaded files to
     // MemoryBuffer (filtered out by reader.LocateFile), so syncSkipBudgetBytes=0.
+    const std::string activeLang = StarboardCtr::TitleActiveLanguageCode();
     const auto warmStats = PlanAlbwBootRomFsWarmRanges(
-        reader, outRanges, outSyncPrefixBytes, 0U, QueryAlbwRomFsWarmBudgetBytes());
+        reader, outRanges, outSyncPrefixBytes, 0U, QueryAlbwRomFsWarmBudgetBytes(), activeLang);
     std::fprintf(
         stderr,
         "ALBW_BOOT_ROMFS_WARM_PLAN ranges=%zu bytes=%llu (%.2f MiB) budget=%llu (%.0f MiB) "
-        "skipped_sync=%zu skipped_budget=%zu\n",
+        "skipped_sync=%zu skipped_budget=%zu lang=%s\n",
         warmStats.RangesPlanned,
         static_cast<unsigned long long>(warmStats.BytesPlanned),
         static_cast<double>(warmStats.BytesPlanned) / (1024.0 * 1024.0),
         static_cast<unsigned long long>(warmStats.BudgetBytes),
         static_cast<double>(warmStats.BudgetBytes) / (1024.0 * 1024.0),
         warmStats.FilesSkippedSyncResident,
-        warmStats.FilesSkippedBudget);
+        warmStats.FilesSkippedBudget,
+        activeLang.c_str());
 }
 
 } // namespace StarboardTitle

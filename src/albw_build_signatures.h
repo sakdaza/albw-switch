@@ -146,6 +146,11 @@ struct AlbwBuildInfo {
     uint32_t FlowRunnerIsEventDoneVtableSlot = 0U;
     uint32_t FlowRunnerIsEventDoneOrigPc = 0U;
     uint32_t RailMgrStaticPtr = 0U;
+    // CameraLimitAreaMgr static pointer (CameraMgrStaticPtr - 0x24) and
+    // CameraLimitAreaBox vtable (all 5 regions) for rigid indoor/dungeon
+    // southern camera clamping without whole-room zoom-in.
+    uint32_t CameraLimitAreaMgrStaticPtr = 0U;
+    uint32_t CameraLimitAreaBoxVtable = 0U;
 };
 
 inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
@@ -241,6 +246,8 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x006DF76CU, // FlowRunner::vtable[7] (isEventDone)
         0x0030A590U, // FlowRunner::isEventDone
         0x0070C8E0U, // RailMgr*
+        0x00708974U, // CameraLimitAreaMgr*
+        0x006E5F14U, // CameraLimitAreaBox vtable
     },
     // North America v0 (CTR-P-BZLE, 00040000000EC300)
     {
@@ -334,6 +341,8 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x006DF76CU, // FlowRunner::vtable[7] (isEventDone)
         0x0030A5B4U, // FlowRunner::isEventDone
         0x0070C8E0U, // RailMgr*
+        0x00708974U, // CameraLimitAreaMgr*
+        0x006E5F14U, // CameraLimitAreaBox vtable
     },
     // Japan v0 (CTR-P-BZLJ, 00040000000EC200)
     {
@@ -427,6 +436,8 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x006E17D0U, // FlowRunner::vtable[7] (isEventDone)
         0x0030B914U, // FlowRunner::isEventDone
         0x0070E8E0U, // RailMgr*
+        0x0070A974U, // CameraLimitAreaMgr*
+        0x006E7F78U, // CameraLimitAreaBox vtable
     },
     // Korea v0 (CTR-P-BZLK, 0004000000115800)
     {
@@ -520,6 +531,8 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x006DF76CU, // FlowRunner::vtable[7] (isEventDone)
         0x0030A818U, // FlowRunner::isEventDone
         0x0070C8E0U, // RailMgr*
+        0x00708974U, // CameraLimitAreaMgr*
+        0x006E5F14U, // CameraLimitAreaBox vtable
     },
     // Taiwan v0 (CTR-P-BZLZ, 0004000000115700)
     {
@@ -613,6 +626,8 @@ inline constexpr std::array<AlbwBuildInfo, 5> kAlbwKnownBuilds{{
         0x006DF76CU, // FlowRunner::vtable[7] (isEventDone)
         0x0030A6DCU, // FlowRunner::isEventDone
         0x0070C8E0U, // RailMgr*
+        0x00708974U, // CameraLimitAreaMgr*
+        0x006E5F14U, // CameraLimitAreaBox vtable
     },
 }};
 

@@ -29,12 +29,12 @@ inline std::atomic<bool>& AlbwTriggersAsShouldersTextFlag() noexcept {
     return flag;
 }
 
-inline constexpr std::array<AlbwTextReplacement, 49U> kAlbwCommonTextReplacements{{
+inline constexpr std::array<AlbwTextReplacement, 47U> kAlbwCommonTextReplacements{{
     // English: Getting the lamp.
-    {u"Equip it\non the Touch Screen.", u"Equip it\nfrom the Items menu."},
+    {u"\non the Touch Screen.", u"\nfrom the Items menu."},
     // English: The Maiamai Map icon on the map page.
     {u"Go on\u2014tap the ", u"Go on\u2014try the "},
-    {u"icon on\nyour Touch Screen!", u"icon on\nthe Map menu page!"},
+    {u"your Touch Screen!", u"the Map menu page!"},
     // English: Entering a file name.
     {u"Type on the Touch Screen.", u"Type with the keys shown."},
     // English: Pause menu button prompt.
@@ -42,19 +42,18 @@ inline constexpr std::array<AlbwTextReplacement, 49U> kAlbwCommonTextReplacement
     // English: Octoball Derby stance control.
     {u"Move the Circle Pad up", u"Move the Left Stick up"},
     // English: Ravio's Quick Equip tutorial lines.
-    {u"Press your equipped items to use", u"Press + to open your menu or use"},
+    {u"your equipped items to", u"+ to open your menu or"},
     {u"using the Items button.", u"using the + Items menu."},
-    {u"taking a\nlook at the lower screen?", u"pressing +\nto open the Items menu?"},
+    {u"the lower screen?", u"the Items menu +?"},
     // German
     {u"Verwende den Touchscreen.", u"Gib mit der Tastatur ein."},
-    {u"R\u00FCste sie auf dem unteren\nBildschirm aus.", u"R\u00FCste sie einfach im\nItem-Men\u00FC mit + aus."},
+    {u"auf dem unteren\nBildschirm", u"im Item-Men\u00FC\nmit + einfach"},
     {u"Verwende das Schiebepad", u"Bewege den linken Stick"},
     {u"ihr Touchscreen-Emblem!", u"im Men\u00FC (-) ihr Emblem!"},
     // French
     {u"pause avec START", u"pause avec [ + ]"},
     {u"depuis l'\u00E9cran tactile.", u"via le menu Objets (+)."},
-    {u"Regarde l'\u00E9cran tactile, tu veux ?", u"Ouvre le menu Objets (+), tu veux?"},
-    {u"Regarde l'\u00E9cran tactile, tu veux?", u"Vois le menu Objets (+), tu veux?"},
+    {u"Regarde l'\u00E9cran tactile", u"Vois le menu Objets (+)"},
     {u"avec\nle pad circulaire !", u"avec\nle stick de gauche!"},
     {u"avec\nle pad circulaire!", u"avec\nle stick de gauche"},
     {u"sur l'\u00E9cran tactile !", u"sur la page Carte (-)"},
@@ -64,10 +63,9 @@ inline constexpr std::array<AlbwTextReplacement, 49U> kAlbwCommonTextReplacement
     {u"pulsa el bot\u00F3n START.", u"pulsa el bot\u00F3n [ + ]."},
     {u"oprime el bot\u00F3n START.", u"oprime el bot\u00F3n [ + ]."},
     {u"Utiliza la pantalla t\u00E1ctil", u"Usa el men\u00FA de Objetos (+)"},
-    {u"Escribe en la pantalla t\u00E1ctil.", u"Escribe con el teclado virtual"},
+    {u"en la pantalla t\u00E1ctil.", u"con el teclado virtual"},
     {u"con el bot\u00F3n deslizante!", u"con la palanca izquierda"},
-    {u"la pantalla t\u00E1ctil, porfa!", u"el men\u00FA de Mapa (-), porfa"},
-    {u"la pantalla t\u00E1ctil, por favor!", u"el men\u00FA de Mapa (-), por favor"},
+    {u"la pantalla t\u00E1ctil,", u"el men\u00FA de Mapa(-),"},
     {u"a la pantalla t\u00E1ctil?", u"al men\u00FA de Objetos +?"},
     // Italian
     {u"\u0003\u0002\u000ASTART", u"\u0003\u0002\u000A[ + ]"},
@@ -95,7 +93,7 @@ inline constexpr std::array<AlbwTextReplacement, 49U> kAlbwCommonTextReplacement
 
 // Trigger-shoulder replacements (default Switch layout: ZL=Boots, ZR=Shield,
 // L=Map Out, R=Map In). Every replacement matches the source length identically.
-inline constexpr std::array<AlbwTextReplacement, 74U> kAlbwTriggerShoulderReplacements{{
+inline constexpr std::array<AlbwTextReplacement, 76U> kAlbwTriggerShoulderReplacements{{
     // English: Sahasrahla's map zoom tip (3DS + / - icons -> Switch R / L).
     {u"by using\n\uE045 and \uE046.", u"by using\nR and L."},
     // English: Milk Bar customer's map zoom line.
@@ -105,28 +103,28 @@ inline constexpr std::array<AlbwTextReplacement, 74U> kAlbwTriggerShoulderReplac
     {u"press \uE004.", u"hold ZL."},
     // English: Shield tutorials, shop tip, and Gear text (3DS R -> Switch ZR).
     {u"Just press \uE005 to hold it", u"Just hold ZR to keep it"},
-    {u"Press and\nhold \uE005 to raise it.", u"Hold down\nZR to raise shield."},
+    {u"Press and\nhold \uE005 to", u"Hold down\nZR now to"},
     {u"Hold it up with \uE005.", u"Hold ZR to use it."},
     {u"Raise it with \uE005", u"Hold ZR anytime"},
-    {u"Raise it with\n\uE005 to block flames", u"Hold ZR anytime\nto block flames"},
+    {u"Raise it with\n\uE005", u"Hold ZR\nanytime"},
     // English: Save-file delete confirmation prompt (X + 3DS L + 3DS R -> X + ZL & ZR).
     {u"Hold X, L and R Buttons", u"Hold X, ZL & ZR Buttons"},
     // German
     {u"\uE045 vergr\u00F6\u00DFern und mit \uE046", u"R vergr\u00F6\u00DFern und mit L"},
     {u"Dr\u00FCck mal \uE045\uE046\uE045\uE046", u"Dr\u00FCck mal R/L!"},
-    {u"Du musst \uE004 kurz gedr\u00FCckt halten,", u"Du h\u00E4ltst ZL kurz fest gedr\u00FCckt,"},
+    {u"musst \uE004 kurz gedr\u00FCckt", u"musst ZL festgedr\u00FCckt"},
     {u"Halte kurz \uE004\ngedr\u00FCckt,", u"Halte nur ZL\ngedr\u00FCckt,"},
     {u"Halte \uE004 gedr\u00FCckt,", u"Halte ZL gedr\u00FCckt"},
     {u"ihn mit \uE005 vor dich", u"ihn per ZR vor dir"},
     {u"Wehre mit \uE005", u"Wehr per ZR"},
     {u"Wehre mit\n\uE005 Feuer", u"Wehr per\nZR Feuer"},
     {u"mit \uE005 vor dich!", u"per ZR vor dir!"},
-    {u"Halte zum L\u00F6schen diese\nKn\u00F6pfe 3 Sekunden:", u"Halte X, ZL & ZR bitte\n3 Sek. zum L\u00F6schen!"},
+    {u"diese\nKn\u00F6pfe 3 Sekunden:", u"X, ZL & ZR (3 Sekunden):"},
     // French
     {u"avec \uE045 et d\u00E9zoomer\navec \uE046", u"avec R et d\u00E9zoomer\navec L"},
     {u"\uE045, \uE046, \uE045, \uE046...", u"R, L, R, L..."},
     {u"maintenir \uE004 enfonc\u00E9", u"tenir ZL enfonc\u00E9 l\u00E0"},
-    {u"Appuyez sur \uE004 pour courir.", u"Maintenez ZL pour courir !"},
+    {u"Appuyez sur \uE004", u"Tenez fort ZL"},
     {u"Maintenez \uE004 bri\u00E8vement", u"Tenez ZL un court laps"},
     {u"Maintenez \uE004 enfonc\u00E9", u"Appuyez fort sur ZL"},
     {u"en le levant avec \uE005 !", u"en le levant par ZR !"},
@@ -137,14 +135,15 @@ inline constexpr std::array<AlbwTextReplacement, 74U> kAlbwTriggerShoulderReplac
     {u"boutons X, L et R (3 s)", u"boutons X, ZL & ZR (3s)"},
     // Spanish
     {u"con \uE045 y quitarla con \uE046", u"con R y quitarla con L"},
-    {u"si \uE045, que si \uE046,\nque si \uE045, que si \uE046", u"si R, que si L,\nque si R, que si L"},
-    {u"Primero \uE045, luego \uE046, y \uE045, y \uE046", u"Primero R, luego L, y R, y L"},
+    {u"si \uE045, que si \uE046", u"si R, que si L"},
+    {u"Primero \uE045, luego \uE046", u"Primero R, luego L"},
+    {u", y \uE045, y \uE046", u", y R, y L"},
     {u"pulsado \uE004 durante", u"pulsado ZL un par"},
     {u"mantienes oprimido \uE004", u"mantienes pulsado ZL"},
-    {u"Mant\u00E9n pulsado \uE004 para salir", u"Mant\u00E9n ZL apretado al salir"},
+    {u"pulsado \uE004 para salir", u"ZL apretado al salir"},
     {u"Mant\u00E9n oprimido \uE004 para", u"Mant\u00E9n pulsado ZL para"},
-    {u"\u00A1Pulsa \uE004 y sal corriendo!", u"Mant\u00E9n ZL y sal corriendo"},
-    {u"\u00A1Oprime \uE004 y sal corriendo!", u"Oprime ZL y sal corriendo!"},
+    {u"\u00A1Pulsa \uE004 y", u"Mant\u00E9n ZL,"},
+    {u"\u00A1Oprime \uE004 y", u"Oprime ZL y"},
     {u"protegerte pulsando \uE005!", u"cubrirte usando el ZR!"},
     {u"protegerte\noprimiendo \uE005!", u"protegerte\nusando el ZR!"},
     {u"\u00C1lzalo pulsando \uE005.", u"Usando ZR lo alzas"},
@@ -153,10 +152,11 @@ inline constexpr std::array<AlbwTextReplacement, 74U> kAlbwTriggerShoulderReplac
     {u"C\u00FAbrete oprimiendo \uE005.", u"C\u00FAbrete usando el ZR."},
     {u"alzas con \uE005.", u"alzas con ZR"},
     {u"\u00C1lzalo con \uE005 para", u"Alza con ZR y as\u00ED"},
-    {u"\u00C1lzalo con \uE005\npara rechazar", u"\u00C1lzalo con ZR\npara impedir"},
+    {u"\uE005\npara rechazar", u"ZR\npara impedir"},
     {u"Mant\u00E9n \uE002, \uE004 y \uE005", u"Pulsa X, ZL, ZR"},
     // Italian
-    {u"con \uE045 puoi ingrandire\ne con \uE046", u"con R puoi ingrandire\ne con L"},
+    {u"con \uE045 puoi ingrandire", u"con R puoi ingrandire"},
+    {u"\ne con \uE046", u"\ne con L"},
     {u"usare \uE045 e \uE046, \uE045 e \uE046", u"usare R e L, R e L"},
     {u"Premendo \uE004 per un", u"Tenendo ZL per un"},
     {u"Premi \uE004 per un po", u"Tieni ZL per poco"},
@@ -166,7 +166,7 @@ inline constexpr std::array<AlbwTextReplacement, 74U> kAlbwTriggerShoulderReplac
     {u"Con \uE005 puoi", u"Usa ZR per"},
     {u"Premendo \uE005 puoi parare", u"Premi ZR e puoi parare"},
     {u"Imbraccialo con \uE005.", u"Imbraccialo con ZR"},
-    {u"Premi \uE002, \uE004 e \uE005 per\n3 secondi", u"Usa X, ZL e ZR\nper 3 secondi"},
+    {u"Premi \uE002, \uE004 e \uE005 per", u"Usa X, ZL e ZR per"},
     // Korean (KR_Korean; placed before Japanese so the longer Milk Bar line
     // matches Korean context before the bare symbol Japanese entry).
     {u"\uE045\uB85C \uD655\uB300, \uE046\uB85C \uCD95\uC18C", u"R\uB85C \uD655\uB300, L\uB85C \uCD95\uC18C"},
@@ -186,7 +186,7 @@ inline constexpr std::array<AlbwTextReplacement, 74U> kAlbwTriggerShoulderReplac
 
 // Classic shoulder replacements when the player rebinds 3DS L/R back to L/R
 // and map zoom to ZR/ZL in Button Mapping.
-inline constexpr std::array<AlbwTextReplacement, 15U> kAlbwClassicShoulderReplacements{{
+inline constexpr std::array<AlbwTextReplacement, 17U> kAlbwClassicShoulderReplacements{{
     {u"by using\n\uE045 and \uE046.", u"by using\nZR & ZL."},
     {u"going all \uE045\uE046\uE045\uE046", u"using ZR or ZL"},
     {u"\uE045 vergr\u00F6\u00DFern und mit \uE046", u"ZR vergr\u00F6\u00DFern & mit ZL"},
@@ -194,9 +194,11 @@ inline constexpr std::array<AlbwTextReplacement, 15U> kAlbwClassicShoulderReplac
     {u"avec \uE045 et d\u00E9zoomer\navec \uE046", u"par ZR et d\u00E9zoomer\npar ZL"},
     {u"\uE045, \uE046, \uE045, \uE046...", u"ZR, ZL, ZR..."},
     {u"con \uE045 y quitarla con \uE046", u"con ZR y quitar con ZL"},
-    {u"si \uE045, que si \uE046,\nque si \uE045, que si \uE046", u"si ZR, que si ZL,\nque ZR, y que ZL"},
-    {u"Primero \uE045, luego \uE046, y \uE045, y \uE046", u"Con ZR, luego ZL, y ZR y ZL!"},
-    {u"con \uE045 puoi ingrandire\ne con \uE046", u"con ZR puoi ingrandire\ncon ZL"},
+    {u"si \uE045, que si \uE046", u"si ZR, o si ZL"},
+    {u"Primero \uE045, luego \uE046", u"Con ZR, y luego ZL"},
+    {u", y \uE045, y \uE046", u", ZR y ZL!"},
+    {u"con \uE045 puoi ingrandire", u"con ZR la ingrandisci"},
+    {u"\ne con \uE046 ", u"\ncon ZL, "},
     {u"usare \uE045 e \uE046, \uE045 e \uE046", u"usare ZR/ZL, ZR/ZL"},
     // Korean (KR_Korean; placed before Japanese to match Korean Milk Bar context first)
     {u"\uC9C0\uB3C4\uB294 \uE045\uB85C \uD655\uB300, \uE046\uB85C \uCD95\uC18C", u"\uC9C0\uB3C4\uB294 ZR \uD655\uB300, ZL \uCD95\uC18C"},

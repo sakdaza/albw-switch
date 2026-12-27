@@ -1,35 +1,20 @@
 #pragma once
 
-// Native C++ acceleration for ALBW's hot sead::SafeString / SarcArchive /
-// overworld submesh-scanner loops.
+// Disabled Whole-AOT-exit acceleration hooks for ALBW's sead::SafeString /
+// SarcArchive / Archive::getFile / overworld submesh-scanner paths.
 //
-// Real-Switch hitch profiles (FieldLight16 Kakariko 41 ms, FieldLight18 Hyrule
-// Castle 35-42 ms, FieldLight21 Blacksmith 32 ms) showed 25-35 ms of Core-0
-// area-crossing stall caused by Whole-AOT indirect `blx r1` calls into
-// `sead::SafeStringBase<char>::assureTerminationImpl` (empty `bx lr`) executing
-// 2-3 times per character inside submesh scanners (`slit_on`/`slit_off`,
-// `before`/`after`), the area-name table scan, `MapField`'s inlined `include`,
-// `SafeString::{rfindIndex,include,findIndex,isEqual,comparen}`, and
-// `sead::SarcArchive::convertPathToEntryID`.
+// Real-Switch hitch profiles (2026-12-27 FieldLight16 Kakariko) showed that
+// activating the scoped `SafeStringBase<char>::vtable[2]` hook (`WriteRoU32` ->
+// `kSafeStringAccelHookPc`) plus the always-on `Archive::getFile` and
+// `SarcArchive::convertPathToEntryID` hooks added +3.5..4.0 ms on Kakariko via
+// `mAssurePassthroughs` Whole-AOT exits and byte-by-byte virtual `Read8`.
 //
-// Architecture:
-//   1. Strictly fail-closed ARM32 instruction fingerprinting across all 12
-//      accelerated functions + 7 map actor factory prologues across all 5
-//      regions (EU/NA/JP/KR/TW). Unknown revisions stay 100% untouched.
-//   2. Always-on direct vtable hook on `SarcArchive::convertPathToEntryID`
-//      (2 vtable slots).
-//   3. Zero-per-frame-overhead Scoped `SafeStringBase<char>::vtable[2]`
-//      acceleration: only while inside one of the 7 Map Terrain Actor
-//      factories, `MapFixed::onCreate`, or the virtual `rfindIndex` caller is
-//      `SafeStringBase<char>::vtable[2]` redirected to `kSafeStringAccelHookPc`.
-//      Outside those area-load scopes, normal 60 Hz gameplay incurs zero AOT
-//      exits. Nested and concurrent scopes use unique per-slot exit PCs
-//      (`kScopeExitBasePc + slot * 4`) guarded by a mutex.
-//   4. Every accelerated `SafeString` call verifies the object's vtable
-//      `assureTerminationImpl` slot: `SafeStringBase` (`bx lr`) and any other
-//      `bx lr` override run natively; `BufferedSafeStringBase<char>` performs
-//      its exact trailing-NUL write; any unknown overriding vtable falls back
-//      cleanly to guest ARM32 execution.
+// `SyncPatches` now verifies fingerprints (keeping region verification intact)
+// and actively reconciles all 16 slots + `SafeStringBase<char>::vtable[2]` back
+// to their native guest ARM32 PCs (zero Whole-AOT exits during gameplay, while
+// cleanly unpatching any legacy savestate saved with those hooks active). The
+// `ExecuteHook` handlers and `RestoreScopeState` remain wired strictly for
+// backwards-compatible unwinding of mid-scope legacy savestates.
 
 #include "albw_build_signatures.h"
 #include "starboard_title_hooks.h"
@@ -282,34 +267,35 @@ class AlbwSafeStringAccelerator {
             }
         }
 
-        // 1. Always-on SarcArchive::convertPathToEntryID and Archive::getFile
-        //    vtable hooks (2 slots each).
+        // 1. Keep SarcArchive::convertPathToEntryID and Archive::getFile
+        //    vtable slots unpatched (reconciling any legacy savestate back to
+        //    native guest ARM32 PCs so Whole-AOT stays 100% in native code).
         bool sarcA = mSarcSlotAPatched.load(std::memory_order_relaxed);
         bool sarcB = mSarcSlotBPatched.load(std::memory_order_relaxed);
         SyncOneSlot(memory, build.SarcConvertPathSlotA, build.SarcConvertPathPc,
-                    kSarcConvertPathHookPc, true, sarcA, patchWrites);
+                    kSarcConvertPathHookPc, false, sarcA, patchWrites);
         SyncOneSlot(memory, build.SarcConvertPathSlotB, build.SarcConvertPathPc,
-                    kSarcConvertPathHookPc, true, sarcB, patchWrites);
+                    kSarcConvertPathHookPc, false, sarcB, patchWrites);
         mSarcSlotAPatched.store(sarcA, std::memory_order_relaxed);
         mSarcSlotBPatched.store(sarcB, std::memory_order_relaxed);
 
         bool archA = mArchiveGetFileSlotAPatched.load(std::memory_order_relaxed);
         bool archB = mArchiveGetFileSlotBPatched.load(std::memory_order_relaxed);
         SyncOneSlot(memory, build.ArchiveGetFileSlotA, build.ArchiveGetFilePc,
-                    kArchiveGetFileHookPc, true, archA, patchWrites);
+                    kArchiveGetFileHookPc, false, archA, patchWrites);
         SyncOneSlot(memory, build.ArchiveGetFileSlotB, build.ArchiveGetFilePc,
-                    kArchiveGetFileHookPc, true, archB, patchWrites);
+                    kArchiveGetFileHookPc, false, archB, patchWrites);
         mArchiveGetFileSlotAPatched.store(archA, std::memory_order_relaxed);
         mArchiveGetFileSlotBPatched.store(archB, std::memory_order_relaxed);
 
-        // 2. Scope entry hooks: 7 Map Actor factories (.bss, automatically skipped
-        //    until static constructors write the expected factory PCs),
-        //    4 MapFixed::onCreate vtable slots, and 1 RfindCallerVirtual slot.
+        // 2. Keep all 12 scope entry slots unpatched (reconciling any legacy
+        //    savestate back to native guest ARM32 PCs so map loads never incur
+        //    `SafeStringBase::vtable[2]` Whole-AOT-exit overhead).
         uint32_t patchedScopeHooks = 0U;
         for (size_t i = 0U; i < build.MapFactorySlots.size(); ++i) {
             const uint32_t hookPc = kScopeEntryBasePc + static_cast<uint32_t>(i) * 4U;
             SyncOneSlot(memory, build.MapFactorySlots[i], build.MapFactoryOrigPcs[i],
-                        hookPc, true, mMapFactoryPatched[i], patchWrites);
+                        hookPc, false, mMapFactoryPatched[i], patchWrites);
             if (mMapFactoryPatched[i]) {
                 ++patchedScopeHooks;
             }
@@ -317,35 +303,27 @@ class AlbwSafeStringAccelerator {
         const uint32_t mapFixedHookPc = kScopeEntryBasePc + 7U * 4U;
         for (size_t i = 0U; i < build.MapFixedOnCreateSlots.size(); ++i) {
             SyncOneSlot(memory, build.MapFixedOnCreateSlots[i], build.MapFixedOnCreatePc,
-                        mapFixedHookPc, true, mMapFixedPatched[i], patchWrites);
+                        mapFixedHookPc, false, mMapFixedPatched[i], patchWrites);
             if (mMapFixedPatched[i]) {
                 ++patchedScopeHooks;
             }
         }
         const uint32_t rfindVirtHookPc = kScopeEntryBasePc + 8U * 4U;
         SyncOneSlot(memory, build.RfindCallerVirtualSlot, build.RfindCallerVirtualPc,
-                    rfindVirtHookPc, true, mRfindCallerPatched, patchWrites);
+                    rfindVirtHookPc, false, mRfindCallerPatched, patchWrites);
         if (mRfindCallerPatched) {
             ++patchedScopeHooks;
         }
         mScopeHooksPatched.store(patchedScopeHooks, std::memory_order_relaxed);
 
-        // 3. Reconcile SafeStringBase<char>::vtable[2]: outside an active scope
-        //    (including immediately after restoring a legacy or idle savestate),
-        //    ensure the slot holds the native `bx lr` address so normal 60 Hz
-        //    gameplay has zero AOT-exit overhead. When restored mid-scope
-        //    (mScopeActiveCount > 0), keep or restore the scoped accelerator
-        //    hook PC intact until ExecuteScopeExit drains mScopeActiveCount to 0.
+        // 3. Always reconcile SafeStringBase<char>::vtable[2] back to the
+        //    native `bx lr` target (never redirect to kSafeStringAccelHookPc).
         if (memory.IsMapped(build.SafeStringBaseAssureSlot, 4U)) {
-            const uint32_t activeCount = mScopeActiveCount.load(std::memory_order_acquire);
-            const uint32_t wantPc = (activeCount > 0U)
-                                        ? kSafeStringAccelHookPc
-                                        : build.SafeStringBaseAssurePc;
             uint32_t cur = 0U;
             if (ReadU32(memory, build.SafeStringBaseAssureSlot, cur) &&
-                cur != wantPc &&
-                (cur == build.SafeStringBaseAssurePc || cur == kSafeStringAccelHookPc)) {
-                if (WriteRoU32(memory, build.SafeStringBaseAssureSlot, wantPc) &&
+                cur == kSafeStringAccelHookPc) {
+                if (WriteRoU32(memory, build.SafeStringBaseAssureSlot,
+                               build.SafeStringBaseAssurePc) &&
                     patchWrites != nullptr) {
                     ++(*patchWrites);
                 }
@@ -882,37 +860,13 @@ class AlbwSafeStringAccelerator {
     template <typename GuestState, typename Memory>
     bool ExecuteScopeEntry(uint32_t entryIdx, GuestState& state, Memory& memory,
                            const AlbwBuildInfo& build, uint32_t* nextPc) noexcept {
+        (void)memory;
         const uint32_t origPc = OrigPcForScopeEntry(build, entryIdx);
         if (origPc == 0U) {
             return false;
         }
-        std::lock_guard<std::mutex> lock(mScopeMutex);
-        uint32_t freeSlot = kScopeSlotCount;
-        for (uint32_t i = 0U; i < kScopeSlotCount; ++i) {
-            if (!mScopeSlots[i].InUse) {
-                freeSlot = i;
-                break;
-            }
-        }
-        if (freeSlot >= kScopeSlotCount) {
-            mScopeOverflowPassthroughs.fetch_add(1U, std::memory_order_relaxed);
-            return Branch(state, nextPc, origPc);
-        }
-        const uint32_t prevActive = mScopeActiveCount.load(std::memory_order_relaxed);
-        if (prevActive == 0U) {
-            uint32_t curSlot = 0U;
-            if (!ReadU32(memory, build.SafeStringBaseAssureSlot, curSlot) ||
-                (curSlot != build.SafeStringBaseAssurePc && curSlot != kSafeStringAccelHookPc) ||
-                !WriteRoU32(memory, build.SafeStringBaseAssureSlot, kSafeStringAccelHookPc)) {
-                mScopeOverflowPassthroughs.fetch_add(1U, std::memory_order_relaxed);
-                return Branch(state, nextPc, origPc);
-            }
-        }
-        mScopeSlots[freeSlot].InUse = true;
-        mScopeSlots[freeSlot].OrigLr = state.r[14];
-        mScopeActiveCount.store(prevActive + 1U, std::memory_order_release);
-        mScopeEnters.fetch_add(1U, std::memory_order_relaxed);
-        state.r[14] = kScopeExitBasePc + freeSlot * 4U;
+        // Scoped `SafeStringBase::vtable[2]` hooking is disabled to avoid
+        // Whole-AOT exit overhead; pass straight through to native ARM32.
         return Branch(state, nextPc, origPc);
     }
 

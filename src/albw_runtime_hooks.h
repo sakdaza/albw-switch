@@ -150,12 +150,21 @@ class AlbwRuntimeHooks {
     static constexpr float kCameraZoomSmoothInAlpha = 0.24F;
     static constexpr float kCameraZoomSmoothOutAlpha = 0.14F;
     static constexpr float kWallMergeZoomOutAlpha = 0.28F;
-    // Small indoor house/shop rooms (IndoorLight=2, IndoorDark=3) terminate
-    // their south wall occluder just below the native 3DS vertical frustum;
-    // flooring Very Far (0.70x) to 0.80x indoors keeps the south wall cleanly
-    // past the bottom edge during doorway exits while leaving Far (0.84x) and
-    // Normal (1.00x) untouched.
+    // Small indoor house/shop rooms (IndoorLight=2, IndoorDark=3) fallback
+    // floor (and maximum zoom-in cap when a tiny single-screen house is
+    // physically shorter than Very Far). Large dungeon rooms and spacious
+    // interiors keep full Very Far (0.70x) via exact CameraLimitAreaBox
+    // northward clamping without whole-room zoom-in.
     static constexpr float kIndoorMinCameraZoom = 0.80F;
+    static constexpr uint32_t kCameraLimitAreaMgrCountOffset = 0x10U;
+    static constexpr uint32_t kCameraLimitAreaMgrEntriesOffset = 0x18U;
+    static constexpr uint32_t kCameraLimitAreaMgrMaxScan = 64U;
+    static constexpr uint32_t kCameraLimitAreaBoxActorOffset = 0x0CU;
+    static constexpr uint32_t kCameraLimitAreaBoxMinOffset = 0x10U;
+    static constexpr uint32_t kCameraLimitAreaBoxMaxOffset = 0x1CU;
+    static constexpr uint32_t kAreaActorOriginOffset = 0x3C4U;
+    static constexpr float kCameraLimitUnboundedThreshold = 4500.0F;
+    static constexpr float kIndoorHardCutThreshold = 4.0F;
     static constexpr float kCameraZoomSnapEpsilon = 0.0005F;
     static constexpr float kCameraZoomMaxCoordMagnitude = 1.0e6F;
     static constexpr float kEdgeShiftSmoothAlpha = 0.25F;
@@ -747,6 +756,13 @@ class AlbwRuntimeHooks {
         mStats.SafeStringAccelPatched = false;
         mSafeStringAccel.NoteStateRestored();
         mFlowEventDoneVerified = false;
+        mCameraLimitBoxVtChecked = false;
+        mCameraLimitBoxVtValid = false;
+        mIndoorPrevWorld = -1;
+        mIndoorPrevArea = -1;
+        mIndoorHasLastOrigCamAt = false;
+        mIndoorLastOrigCamAtX = 0.0F;
+        mIndoorLastOrigCamAtZ = 0.0F;
         mA17Gulley = {};
         mFieldMapCalcOrigPc = 0U;
         mFieldMapBaseCalcPc = 0U;
@@ -4101,15 +4117,6 @@ class AlbwRuntimeHooks {
             (std::isfinite(mActiveTargetZoom) && mActiveTargetZoom > 0.1F)
                 ? mActiveTargetZoom
                 : 1.0F;
-        // Small house/shop interiors (IndoorLight=2, IndoorDark=3) end their
-        // southern wall occluder just below the native vertical frustum, so
-        // Very Far (0.70x) exposes a black void strip below the south wall where
-        // Link peeks out on doorway exits. Flooring indoors to 0.80x keeps the
-        // south wall past the screen bottom while leaving Far/Normal/Close exact.
-        if (!autoResetToNormal && !isOverworldStage && haveStageWorld &&
-            (stageWorld == 2 || stageWorld == 3) && safeZoom < kIndoorMinCameraZoom) {
-            safeZoom = kIndoorMinCameraZoom;
-        }
         // Constant-zoom rigid edge clamping + ALBW-pan-driven cross-border
         // transitions for ALL gameplay view distances (Normal, Far, Very Far,
         // custom float zoom) across Hyrule and Lorule:
@@ -6174,6 +6181,213 @@ class AlbwRuntimeHooks {
                 }
             }
         }
+        const bool isIndoorOrDungeonStage =
+            !autoResetToNormal && !isOverworldStage && haveStageWorld &&
+            (AlbwIsDungeon(stageWorld) || stageWorld == 2 || stageWorld == 3 ||
+             stageWorld == 4 || stageWorld == 5);
+        if (isIndoorOrDungeonStage) {
+            uint32_t camVt = 0U;
+            uint32_t fovyDegRaw = 0U;
+            float camPos[3]{};
+            float camAt[3]{};
+            bool geomOk = ReadU32(memory, camera, camVt) && camVt == mBuild->GameCameraVtable &&
+                          ReadU32(memory, camera + kGameCameraFovyDegOffset, fovyDegRaw);
+            for (uint32_t i = 0U; geomOk && i < 3U; ++i) {
+                uint32_t posRaw = 0U;
+                uint32_t atRaw = 0U;
+                if (!ReadU32(memory, lookAt + kLookAtPosOffset + i * 4U, posRaw) ||
+                    !ReadU32(memory, lookAt + kLookAtAtOffset + i * 4U, atRaw)) {
+                    geomOk = false;
+                    break;
+                }
+                camPos[i] = std::bit_cast<float>(posRaw);
+                camAt[i] = std::bit_cast<float>(atRaw);
+                if (!std::isfinite(camPos[i]) || !std::isfinite(camAt[i]) ||
+                    std::fabs(camPos[i]) >= kCameraZoomMaxCoordMagnitude ||
+                    std::fabs(camAt[i]) >= kCameraZoomMaxCoordMagnitude) {
+                    geomOk = false;
+                    break;
+                }
+            }
+            const float fovyDeg = std::bit_cast<float>(fovyDegRaw);
+            bool solvedIndoorClamp = false;
+            if (geomOk && std::isfinite(fovyDeg) && fovyDeg >= 5.0F && fovyDeg <= 120.0F) {
+                for (uint32_t i = 0U; i < 3U; ++i) {
+                    origCamPos[i] = camPos[i];
+                    origCamAt[i] = camAt[i];
+                }
+                haveLookAtCoords = true;
+                const bool indoorHardCut =
+                    !mIndoorHasLastOrigCamAt ||
+                    mIndoorPrevWorld != stageWorld ||
+                    mIndoorPrevArea != stageArea ||
+                    std::hypot(camAt[0] - mIndoorLastOrigCamAtX,
+                               camAt[2] - mIndoorLastOrigCamAtZ) > kIndoorHardCutThreshold;
+                const float vx = camAt[0] - camPos[0];
+                const float vy = camAt[1] - camPos[1];
+                const float vz = camAt[2] - camPos[2];
+                const float dist = std::sqrt(vx * vx + vy * vy + vz * vz);
+                if (!wallMergeActive && dist > 1.0F && vy < -0.5F) {
+                    const float fx = vx / dist;
+                    const float fy = vy / dist;
+                    const float fz = vz / dist;
+                    const bool isTopDownNorthUp =
+                        (fy <= -0.35F) && (fz < -0.05F) && (std::fabs(fx) <= 0.35F * (-fz));
+                    const float rxRaw = -fz;
+                    const float rzRaw = fx;
+                    const float rLen = std::hypot(rxRaw, rzRaw);
+                    if (isTopDownNorthUp && rLen > 1.0e-4F) {
+                        float boxMinX = 0.0F;
+                        float boxMaxX = 0.0F;
+                        float boxMinZ = 0.0F;
+                        float boxMaxZ = 0.0F;
+                        // CameraLimitAreaBox bounds LookAtCamera::Pos (eye XZ), not At!
+                        if (FindMatchingCameraLimitBox(memory, camPos[0], camPos[2],
+                                                       boxMinX, boxMaxX, boxMinZ, boxMaxZ)) {
+                            solvedIndoorClamp = true;
+                            allowRigidShift = true;
+                            targetShiftX = 0.0F;
+                            targetShiftZ = 0.0F;
+                            if (safeZoom < (1.0F - kCameraZoomSnapEpsilon) &&
+                                boxMaxZ < kCameraLimitUnboundedThreshold) {
+                                const float rx = rxRaw / rLen;
+                                const float rz = rzRaw / rLen;
+                                const float uy = rz * fx - rx * fz;
+                                const float uz = rx * fy;
+                                constexpr float kDegToRad = 3.14159265358979323846F / 180.0F;
+                                const float tanY0 = std::tan(fovyDeg * 0.5F * kDegToRad);
+                                const float curAspect =
+                                    mWidescreenFrustumEnabled ? (16.0F / 9.0F) : (5.0F / 3.0F);
+                                const auto extentsZAtZoom = [&](float z, float& outOffN,
+                                                                float& outOffS) noexcept {
+                                    float minZ = camAt[2];
+                                    float maxZ = camAt[2];
+                                    const float planeDy = camAt[1] - camPos[1];
+                                    if (planeDy >= -0.25F) {
+                                        outOffN = 0.0F;
+                                        outOffS = 0.0F;
+                                        return;
+                                    }
+                                    const float ty = tanY0 / z;
+                                    const float tx = ty * curAspect;
+                                    constexpr float kSigns[2] = {-1.0F, 1.0F};
+                                    for (const float sx : kSigns) {
+                                        for (const float sy : kSigns) {
+                                            const float dy = fy + sy * ty * uy;
+                                            const float dz = fz + sx * tx * rz + sy * ty * uz;
+                                            if (dy >= -0.05F) {
+                                                outOffN = 0.0F;
+                                                outOffS = 0.0F;
+                                                return;
+                                            }
+                                            const float t = planeDy / dy;
+                                            const float hz = camPos[2] + t * dz;
+                                            minZ = std::min(minZ, hz);
+                                            maxZ = std::max(maxZ, hz);
+                                        }
+                                    }
+                                    outOffN = std::max(0.0F, camAt[2] - minZ);
+                                    outOffS = std::max(0.0F, maxZ - camAt[2]);
+                                };
+                                float natOffN = 0.0F;
+                                float natOffS = 0.0F;
+                                extentsZAtZoom(1.0F, natOffN, natOffS);
+                                const auto deltasAtZoom = [&](float z, float& outDeltaN,
+                                                              float& outDeltaS) noexcept {
+                                    float zOffN = 0.0F;
+                                    float zOffS = 0.0F;
+                                    extentsZAtZoom(z, zOffN, zOffS);
+                                    outDeltaN = std::max(0.0F, zOffN - natOffN);
+                                    outDeltaS = std::max(0.0F, zOffS - natOffS);
+                                };
+                                float deltaN = 0.0F;
+                                float deltaS = 0.0F;
+                                deltasAtZoom(safeZoom, deltaN, deltaS);
+                                float clampedMaxPosZ = boxMaxZ - deltaS;
+                                float clampedMinPosZ =
+                                    (boxMinZ > -kCameraLimitUnboundedThreshold)
+                                        ? (boxMinZ + deltaN)
+                                        : -1.0e9F;
+                                float finalPosZ = camPos[2];
+                                if (clampedMinPosZ <= clampedMaxPosZ) {
+                                    // Large room/dungeon: keep safeZoom 100% untouched
+                                    // at full Very Far (0.70x) and apply only a clean
+                                    // rigid northward clamp near the south doorway.
+                                    finalPosZ = std::clamp(camPos[2], clampedMinPosZ, clampedMaxPosZ);
+                                } else {
+                                    // Tiny single-screen house physically shorter than
+                                    // Very Far: tighten zoom only as much as needed
+                                    // (capped at kIndoorMinCameraZoom = 0.80F) and
+                                    // centre vertically when still shorter than 0.80x.
+                                    if (safeZoom < kIndoorMinCameraZoom) {
+                                        float capDeltaN = 0.0F;
+                                        float capDeltaS = 0.0F;
+                                        deltasAtZoom(kIndoorMinCameraZoom, capDeltaN, capDeltaS);
+                                        const float capMaxZ = boxMaxZ - capDeltaS;
+                                        const float capMinZ =
+                                            (boxMinZ > -kCameraLimitUnboundedThreshold)
+                                                ? (boxMinZ + capDeltaN)
+                                                : -1.0e9F;
+                                        if (capMinZ <= capMaxZ) {
+                                            float lo = safeZoom;
+                                            float hi = kIndoorMinCameraZoom;
+                                            for (int iter = 0; iter < 16; ++iter) {
+                                                const float mid = 0.5F * (lo + hi);
+                                                float mN = 0.0F;
+                                                float mS = 0.0F;
+                                                deltasAtZoom(mid, mN, mS);
+                                                if ((boxMinZ + mN) <= (boxMaxZ - mS)) {
+                                                    hi = mid;
+                                                } else {
+                                                    lo = mid;
+                                                }
+                                            }
+                                            safeZoom = hi;
+                                        } else {
+                                            safeZoom = kIndoorMinCameraZoom;
+                                        }
+                                        deltasAtZoom(safeZoom, deltaN, deltaS);
+                                        clampedMaxPosZ = boxMaxZ - deltaS;
+                                        clampedMinPosZ =
+                                            (boxMinZ > -kCameraLimitUnboundedThreshold)
+                                                ? (boxMinZ + deltaN)
+                                                : -1.0e9F;
+                                    }
+                                    if (clampedMinPosZ <= clampedMaxPosZ) {
+                                        finalPosZ = std::clamp(camPos[2], clampedMinPosZ, clampedMaxPosZ);
+                                    } else {
+                                        finalPosZ = 0.5F * (clampedMinPosZ + clampedMaxPosZ);
+                                    }
+                                }
+                                targetShiftZ = finalPosZ - camPos[2];
+                            }
+                            if (indoorHardCut || mCameraZoomSnapNextGameplay ||
+                                std::fabs(targetShiftZ - mSmoothEdgeShiftZ) <= 0.25F) {
+                                directShiftApply = true;
+                            }
+                        }
+                    }
+                }
+                if (!solvedIndoorClamp && indoorHardCut) {
+                    directShiftApply = true;
+                }
+                mIndoorPrevWorld = stageWorld;
+                mIndoorPrevArea = stageArea;
+                mIndoorLastOrigCamAtX = camAt[0];
+                mIndoorLastOrigCamAtZ = camAt[2];
+                mIndoorHasLastOrigCamAt = true;
+            }
+            if (!solvedIndoorClamp && (stageWorld == 2 || stageWorld == 3) &&
+                safeZoom < kIndoorMinCameraZoom) {
+                // Fail-closed fallback when CameraLimitAreaMgr is unavailable,
+                // empty, unverified, or no room box contains camAt.
+                safeZoom = kIndoorMinCameraZoom;
+            }
+        } else {
+            mIndoorPrevWorld = -1;
+            mIndoorPrevArea = -1;
+            mIndoorHasLastOrigCamAt = false;
+        }
         if (!isOverworldStage || autoResetToNormal) {
             mRegionGlideFrames = 0U;
             mBorderPan.Active = false;
@@ -6278,7 +6492,7 @@ class AlbwRuntimeHooks {
             }
         }
 
-        if (haveLookAtCoords && !autoResetToNormal) {
+        if (haveLookAtCoords && isOverworldStage && !autoResetToNormal) {
             if (mHasLastFinalCamAt) {
                 mPrevFinalCamAtX = mLastFinalCamAtX;
                 mPrevFinalCamAtZ = mLastFinalCamAtZ;
@@ -6381,6 +6595,162 @@ class AlbwRuntimeHooks {
             }
         }
         return branchOrig();
+    }
+
+    template <typename Memory>
+    [[nodiscard]] bool VerifyCameraLimitBoxVtable(Memory& memory) noexcept {
+        if (mBuild == nullptr || mBuild->CameraLimitAreaBoxVtable == 0U) {
+            return false;
+        }
+        if (mCameraLimitBoxVtChecked) {
+            return mCameraLimitBoxVtValid;
+        }
+        uint32_t vt3Pc = 0U;
+        if (!ReadU32(memory, mBuild->CameraLimitAreaBoxVtable + 0x0CU, vt3Pc)) {
+            return false;
+        }
+        if (!mBuild->Segments.IsTextAddress(vt3Pc)) {
+            mCameraLimitBoxVtChecked = true;
+            mCameraLimitBoxVtValid = false;
+            return false;
+        }
+        static constexpr std::array<uint32_t, 4> kExpectedVt3Prologue{{
+            0xE92D4030U,
+            0xE1A04000U,
+            0xE1A05001U,
+            0xED2D8B02U,
+        }};
+        for (uint32_t i = 0U; i < kExpectedVt3Prologue.size(); ++i) {
+            uint32_t word = 0U;
+            if (!ReadU32(memory, vt3Pc + i * 4U, word)) {
+                return false;
+            }
+            if (word != kExpectedVt3Prologue[i]) {
+                mCameraLimitBoxVtChecked = true;
+                mCameraLimitBoxVtValid = false;
+                return false;
+            }
+        }
+        mCameraLimitBoxVtChecked = true;
+        mCameraLimitBoxVtValid = true;
+        return true;
+    }
+
+    template <typename Memory>
+    [[nodiscard]] bool FindMatchingCameraLimitBox(Memory& memory, float camAtX, float camAtZ,
+                                                  float& outMinX, float& outMaxX,
+                                                  float& outMinZ, float& outMaxZ) noexcept {
+        if (mBuild == nullptr || mBuild->CameraLimitAreaMgrStaticPtr == 0U ||
+            !VerifyCameraLimitBoxVtable(memory)) {
+            return false;
+        }
+        uint32_t mgr = 0U;
+        if (!ReadU32(memory, mBuild->CameraLimitAreaMgrStaticPtr, mgr) || !IsValidHeapPtr(mgr)) {
+            return false;
+        }
+        uint32_t rawCount = 0U;
+        uint32_t entriesPtr = 0U;
+        if (!ReadU32(memory, mgr + kCameraLimitAreaMgrCountOffset, rawCount) ||
+            rawCount == 0U || rawCount > 256U ||
+            !ReadU32(memory, mgr + kCameraLimitAreaMgrEntriesOffset, entriesPtr) ||
+            !IsValidHeapPtr(entriesPtr)) {
+            return false;
+        }
+        const uint32_t scanCount = std::min<uint32_t>(rawCount, kCameraLimitAreaMgrMaxScan);
+        bool haveStrict = false;
+        float bestStrictArea = 0.0F;
+        float strictMinX = 0.0F, strictMaxX = 0.0F, strictMinZ = 0.0F, strictMaxZ = 0.0F;
+        bool havePadded = false;
+        float bestPaddedArea = 0.0F;
+        float paddedMinX = 0.0F, paddedMaxX = 0.0F, paddedMinZ = 0.0F, paddedMaxZ = 0.0F;
+        constexpr float kContainPad = 2.5F;
+
+        for (uint32_t i = 0U; i < scanCount; ++i) {
+            uint32_t slot = 0U;
+            if (!ReadU32(memory, entriesPtr + i * 4U, slot) || !IsValidHeapPtr(slot)) {
+                continue;
+            }
+            // CameraLimitAreaMgr + 0x10 is sead::FixedObjArray<CameraLimitArea*, 64>:
+            // entries[i] points to a 4-byte pool slot holding CameraLimitArea*.
+            uint32_t box = 0U;
+            if (!ReadU32(memory, slot, box) || !IsValidHeapPtr(box)) {
+                continue;
+            }
+            uint32_t boxVt = 0U;
+            if (!ReadU32(memory, box, boxVt) || boxVt != mBuild->CameraLimitAreaBoxVtable) {
+                continue;
+            }
+            uint32_t areaActor = 0U;
+            if (!ReadU32(memory, box + kCameraLimitAreaBoxActorOffset, areaActor) ||
+                !IsValidHeapPtr(areaActor)) {
+                continue;
+            }
+            uint32_t origXBits = 0U, origZBits = 0U;
+            uint32_t minXBits = 0U, minZBits = 0U, maxXBits = 0U, maxZBits = 0U;
+            if (!ReadU32(memory, areaActor + kAreaActorOriginOffset + 0U, origXBits) ||
+                !ReadU32(memory, areaActor + kAreaActorOriginOffset + 8U, origZBits) ||
+                !ReadU32(memory, box + kCameraLimitAreaBoxMinOffset + 0U, minXBits) ||
+                !ReadU32(memory, box + kCameraLimitAreaBoxMinOffset + 8U, minZBits) ||
+                !ReadU32(memory, box + kCameraLimitAreaBoxMaxOffset + 0U, maxXBits) ||
+                !ReadU32(memory, box + kCameraLimitAreaBoxMaxOffset + 8U, maxZBits)) {
+                continue;
+            }
+            const float origX = std::bit_cast<float>(origXBits);
+            const float origZ = std::bit_cast<float>(origZBits);
+            const float minX = std::bit_cast<float>(minXBits);
+            const float minZ = std::bit_cast<float>(minZBits);
+            const float maxX = std::bit_cast<float>(maxXBits);
+            const float maxZ = std::bit_cast<float>(maxZBits);
+            if (!std::isfinite(origX) || !std::isfinite(origZ) ||
+                !std::isfinite(minX) || !std::isfinite(minZ) ||
+                !std::isfinite(maxX) || !std::isfinite(maxZ) ||
+                minX > maxX || minZ > maxZ) {
+                continue;
+            }
+            const float worldMinX = origX + minX;
+            const float worldMaxX = origX + maxX;
+            const float worldMinZ = origZ + minZ;
+            const float worldMaxZ = origZ + maxZ;
+            const float spanX = std::min(worldMaxX - worldMinX, 10000.0F);
+            const float spanZ = std::min(worldMaxZ - worldMinZ, 10000.0F);
+            const float area = spanX * spanZ;
+            if (camAtX >= worldMinX && camAtX <= worldMaxX &&
+                camAtZ >= worldMinZ && camAtZ <= worldMaxZ) {
+                if (!haveStrict || area < bestStrictArea) {
+                    haveStrict = true;
+                    bestStrictArea = area;
+                    strictMinX = worldMinX;
+                    strictMaxX = worldMaxX;
+                    strictMinZ = worldMinZ;
+                    strictMaxZ = worldMaxZ;
+                }
+            } else if (camAtX >= (worldMinX - kContainPad) && camAtX <= (worldMaxX + kContainPad) &&
+                       camAtZ >= (worldMinZ - kContainPad) && camAtZ <= (worldMaxZ + kContainPad)) {
+                if (!havePadded || area < bestPaddedArea) {
+                    havePadded = true;
+                    bestPaddedArea = area;
+                    paddedMinX = worldMinX;
+                    paddedMaxX = worldMaxX;
+                    paddedMinZ = worldMinZ;
+                    paddedMaxZ = worldMaxZ;
+                }
+            }
+        }
+        if (haveStrict) {
+            outMinX = strictMinX;
+            outMaxX = strictMaxX;
+            outMinZ = strictMinZ;
+            outMaxZ = strictMaxZ;
+            return true;
+        }
+        if (havePadded) {
+            outMinX = paddedMinX;
+            outMaxX = paddedMaxX;
+            outMinZ = paddedMinZ;
+            outMaxZ = paddedMaxZ;
+            return true;
+        }
+        return false;
     }
 
     template <typename Memory>
@@ -7124,6 +7494,13 @@ class AlbwRuntimeHooks {
     bool mWallMergeZoomRecovering = false;
     bool mWasTitleOverworld = false;
     bool mFlowEventDoneVerified = false;
+    bool mCameraLimitBoxVtChecked = false;
+    bool mCameraLimitBoxVtValid = false;
+    int8_t mIndoorPrevWorld = -1;
+    int32_t mIndoorPrevArea = -1;
+    bool mIndoorHasLastOrigCamAt = false;
+    float mIndoorLastOrigCamAtX = 0.0F;
+    float mIndoorLastOrigCamAtZ = 0.0F;
     struct A17GulleyState {
         enum class Phase : uint8_t { Idle = 0, Armed = 1, Walking = 2, RestoringRail8 = 3 };
         Phase State = Phase::Idle;

@@ -193,6 +193,29 @@ inline constexpr std::array<std::string_view, 15U> kAlbwPriorityStageRomFsPaths{
     "Archive/IndoorLight5.szs",
 }};
 
+// Stage 3b central Hyrule overworld core (FieldLight15..28, 34, 35) sorted to
+// the very front of the full 45-file /Archive/FieldLight sweep (~41.95 MiB) so
+// every central overworld tile warms before Jack.bcsar (28.03 MiB) and unused
+// regional language packs (~5.1 MiB).
+inline constexpr std::array<std::string_view, 16U> kAlbwCentralHyruleFieldLightPaths{{
+    "Archive/FieldLight15.szs",
+    "Archive/FieldLight16.szs",
+    "Archive/FieldLight17.szs",
+    "Archive/FieldLight18.szs",
+    "Archive/FieldLight19.szs",
+    "Archive/FieldLight20.szs",
+    "Archive/FieldLight21.szs",
+    "Archive/FieldLight22.szs",
+    "Archive/FieldLight23.szs",
+    "Archive/FieldLight24.szs",
+    "Archive/FieldLight25.szs",
+    "Archive/FieldLight26.szs",
+    "Archive/FieldLight27.szs",
+    "Archive/FieldLight28.szs",
+    "Archive/FieldLight34.szs",
+    "Archive/FieldLight35.szs",
+}};
+
 // Stage 4b early-dungeon shared assets (Hyrule Castle, Eastern Palace, Tower of Hera).
 inline constexpr std::array<std::string_view, 6U> kAlbwEarlyDungeonAuxRomFsPaths{{
     "World/Course/dgn_CastleCommon.bch",
@@ -318,10 +341,13 @@ template <size_t N>
 static_assert(
     albw_boot_romfs_detail::ValidatePathList(kAlbwCoreRomFsPaths) &&
         albw_boot_romfs_detail::ValidatePathList(kAlbwPriorityStageRomFsPaths) &&
+        albw_boot_romfs_detail::ValidatePathList(kAlbwCentralHyruleFieldLightPaths) &&
         albw_boot_romfs_detail::ValidatePathList(kAlbwEarlyDungeonAuxRomFsPaths) &&
         albw_boot_romfs_detail::ArePathListsDisjoint(kAlbwCoreRomFsPaths, kAlbwPriorityStageRomFsPaths) &&
+        albw_boot_romfs_detail::ArePathListsDisjoint(kAlbwCoreRomFsPaths, kAlbwCentralHyruleFieldLightPaths) &&
         albw_boot_romfs_detail::ArePathListsDisjoint(kAlbwCoreRomFsPaths, kAlbwEarlyDungeonAuxRomFsPaths) &&
         albw_boot_romfs_detail::ArePathListsDisjoint(kAlbwPriorityStageRomFsPaths, kAlbwEarlyDungeonAuxRomFsPaths) &&
+        albw_boot_romfs_detail::ArePathListsDisjoint(kAlbwCentralHyruleFieldLightPaths, kAlbwEarlyDungeonAuxRomFsPaths) &&
         albw_boot_romfs_detail::ValidateDirPrefixList(kAlbwCoreDirPrefixes) &&
         albw_boot_romfs_detail::ValidateLeadPrefixList(kAlbwRegionalLangPrefixes) &&
         albw_boot_romfs_detail::ValidateLeadPrefixList(kAlbwSecondaryArchivePrefixes),
@@ -395,7 +421,8 @@ inline void CollectAlbwBootRomFsPlan(
     size_t* outSyncSkippedBudget,
     size_t* outWarmSkippedSyncResident,
     size_t* outWarmSkippedBudget,
-    uint64_t* outWarmBytesPlanned) {
+    uint64_t* outWarmBytesPlanned,
+    std::string_view activeLang = {}) {
     if (reader.LocateFile == nullptr) {
         return;
     }
@@ -456,19 +483,86 @@ inline void CollectAlbwBootRomFsPlan(
         outWarmRanges->push_back(StarboardCtr::TitleRomFsWarmRange{absOffset, fileSize});
     };
 
-    const auto enqueueDir = [&](std::string_view dirPrefix, uint64_t maxSingleBytes,
-                                std::string_view excludeSubstring = {}) {
+    const auto enqueueDirCount = [&](std::string_view dirPrefix, uint64_t maxSingleBytes,
+                                     std::string_view excludeSubstring = {}) -> size_t {
         if (reader.ListFiles == nullptr) {
-            return;
+            return 0U;
         }
         std::vector<std::string> listed;
         reader.ListFiles(reader.Context, dirPrefix, listed);
         std::sort(listed.begin(), listed.end());
+        size_t matched = 0U;
         for (const std::string& path : listed) {
             if (!excludeSubstring.empty() && path.find(excludeSubstring) != std::string::npos) {
                 continue;
             }
+            ++matched;
             enqueuePath(path, maxSingleBytes);
+        }
+        return matched;
+    };
+    const auto enqueueDir = [&](std::string_view dirPrefix, uint64_t maxSingleBytes,
+                                std::string_view excludeSubstring = {}) {
+        (void)enqueueDirCount(dirPrefix, maxSingleBytes, excludeSubstring);
+    };
+
+    const auto enqueueActiveLanguageOnly = [&]() {
+        // Normalize primary BCP-47 language subtag (e.g. "en-US" -> "en").
+        std::string primary;
+        primary.reserve(8U);
+        for (const char ch : activeLang) {
+            if (ch == '-' || ch == '_') {
+                break;
+            }
+            if (ch >= 'A' && ch <= 'Z') {
+                primary.push_back(static_cast<char>(ch - 'A' + 'a'));
+            } else {
+                primary.push_back(ch);
+            }
+        }
+        std::array<std::string_view, 2U> preferred{};
+        size_t preferredCount = 0U;
+        if (primary == "fr") {
+            preferred[preferredCount++] = "/EU_French/";
+            preferred[preferredCount++] = "/US_French/";
+        } else if (primary == "de") {
+            preferred[preferredCount++] = "/EU_German/";
+        } else if (primary == "es") {
+            preferred[preferredCount++] = "/EU_Spanish/";
+            preferred[preferredCount++] = "/US_Spanish/";
+        } else if (primary == "it") {
+            preferred[preferredCount++] = "/EU_Italian/";
+        } else if (primary == "ja") {
+            preferred[preferredCount++] = "/JP_Japanese/";
+            preferred[preferredCount++] = "/TW_";
+        } else if (primary == "ko") {
+            preferred[preferredCount++] = "/KR_Korean/";
+        } else if (primary == "zh") {
+            preferred[preferredCount++] = "/TW_";
+            preferred[preferredCount++] = "/JP_Japanese/";
+        } else {
+            preferred[preferredCount++] = "/EU_English/";
+            preferred[preferredCount++] = "/US_English/";
+        }
+        size_t found = 0U;
+        for (size_t i = 0U; i < preferredCount; ++i) {
+            found += enqueueDirCount(preferred[i], kAlbwRomFsMaxFileBytes, "/Manual/");
+        }
+        if (found == 0U) {
+            // Single-language or non-matching regional ROM: warm only the first
+            // present regional language directory ahead of FieldLight*.szs.
+            static constexpr std::array<std::string_view, 5U> kFallbackLangDirs{{
+                "/EU_English/",
+                "/US_English/",
+                "/JP_Japanese/",
+                "/KR_Korean/",
+                "/TW_",
+            }};
+            for (const std::string_view fallbackDir : kFallbackLangDirs) {
+                if (enqueueDirCount(fallbackDir, kAlbwRomFsMaxFileBytes, "/Manual/") > 0U) {
+                    break;
+                }
+            }
         }
     };
 
@@ -514,18 +608,23 @@ inline void CollectAlbwBootRomFsPlan(
         enqueuePath(path, kAlbwRomFsMaxFileBytes);
     }
 
-    // Stage 3: Regional localized text/UI/font directories (excluding Manual/),
-    // short fanfare/jingle streams (<= 512 KiB), primary sound bank
-    // (World/Sound/Jack.bcsar, 28.03 MiB), and remaining FieldLight*.szs /
-    // IndoorLight*.szs.
-    for (std::string_view langPrefix : kAlbwRegionalLangPrefixes) {
-        enqueueDir(langPrefix, kAlbwRomFsMaxFileBytes, "/Manual/");
+    // Stage 3: Prioritize ONLY the active system language (~1.27 MiB) and ALL
+    // 45 /Archive/FieldLight*.szs files (41.95 MiB, central Hyrule 15..28, 34,
+    // 35 first) ahead of the 28.03 MiB World/Sound/Jack.bcsar bank and the
+    // other unused regional language directories (~5.1 MiB) so every Hyrule
+    // overworld seam finishes warming in < 5 s without background fs_bg stalls.
+    enqueueActiveLanguageOnly();
+    for (std::string_view path : kAlbwCentralHyruleFieldLightPaths) {
+        enqueuePath(path, kAlbwRomFsMaxFileBytes);
     }
+    enqueueArchivePrefix("/Archive/FieldLight");
+    enqueueArchivePrefix("/Archive/IndoorLight");
     enqueueDir("/World/Sound/stream/", kAlbwRomFsMaxShortStreamBytes);
     enqueuePath("World/Sound/Jack.bcsar", kAlbwRomFsMaxSoundArchiveBytes);
     enqueueDir("/World/Sound/", kAlbwRomFsMaxSoundArchiveBytes, "/stream/");
-    enqueueArchivePrefix("/Archive/FieldLight");
-    enqueueArchivePrefix("/Archive/IndoorLight");
+    for (std::string_view langPrefix : kAlbwRegionalLangPrefixes) {
+        enqueueDir(langPrefix, kAlbwRomFsMaxFileBytes, "/Manual/");
+    }
 
     // Stage 4: Early-dungeon common BCHs & map textures, then early dungeons,
     // Hyrule caves, remaining Course/Layout assets, Lorule stages, and all
@@ -554,7 +653,8 @@ inline void CollectAlbwBootRomFsPlan(
 inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
     const StarboardCtr::TitleRomFsReader& reader,
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles,
-    uint64_t budgetBytes = QueryAlbwRomFsPreloadBudgetBytes()) {
+    uint64_t budgetBytes = QueryAlbwRomFsPreloadBudgetBytes(),
+    std::string_view activeLang = {}) {
     AlbwRomFsPreloadStats stats{};
     stats.BudgetBytes = budgetBytes;
     if (reader.LocateFile == nullptr || reader.ReadRange == nullptr || budgetBytes == 0U) {
@@ -564,7 +664,7 @@ inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
     std::vector<albw_boot_romfs_detail::PendingRomFsItem> pending;
     albw_boot_romfs_detail::CollectAlbwBootRomFsPlan(
         reader, budgetBytes, 0U, &pending, nullptr,
-        &stats.FilesSkippedBudget, nullptr, nullptr, nullptr);
+        &stats.FilesSkippedBudget, nullptr, nullptr, nullptr, activeLang);
 
     // Sort by ascending base RomFS byte offset so Switch microSD reads execute in
     // a single forward sequential sweep with minimal seeks.
@@ -600,9 +700,10 @@ inline AlbwRomFsPreloadStats BuildAlbwBootVirtualRomFsFiles(
 // reader.LocateFile, so syncSkipBudgetBytes defaults to 0 (no double-skip of
 // the hottest post-sync hotspots / regional archives). Callers using a raw
 // unfiltered RomFS reader may still pass an explicit syncSkipBudgetBytes cap.
-// Preserves priority order (hotspots -> regional text -> short streams ->
-// Jack.bcsar -> Hyrule -> early dungeons -> Lorule -> remaining dungeons),
-// performs zero payload reads, and sets *outSyncPrefixBytes = 0 so
+// Preserves priority order (hotspots -> active regional text -> central + all
+// FieldLight -> IndoorLight -> short streams -> Jack.bcsar -> unused regional
+// text -> early dungeons -> Lorule -> remaining dungeons), performs zero
+// payload reads, and sets *outSyncPrefixBytes = 0 so
 // StartBootRomFsBackgroundWarm adds zero synchronous boot latency while keeping
 // virtual RomFS sizes and v0.2.0 savestate compatibility 100% untouched.
 inline AlbwRomFsWarmPlanStats PlanAlbwBootRomFsWarmRanges(
@@ -610,7 +711,8 @@ inline AlbwRomFsWarmPlanStats PlanAlbwBootRomFsWarmRanges(
     std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,
     uint64_t* outSyncPrefixBytes = nullptr,
     uint64_t syncSkipBudgetBytes = 0U,
-    uint64_t warmBudgetBytes = QueryAlbwRomFsWarmBudgetBytes()) {
+    uint64_t warmBudgetBytes = QueryAlbwRomFsWarmBudgetBytes(),
+    std::string_view activeLang = {}) {
     outRanges.clear();
     if (outSyncPrefixBytes != nullptr) {
         *outSyncPrefixBytes = 0U;
@@ -624,7 +726,7 @@ inline AlbwRomFsWarmPlanStats PlanAlbwBootRomFsWarmRanges(
     albw_boot_romfs_detail::CollectAlbwBootRomFsPlan(
         reader, syncSkipBudgetBytes, warmBudgetBytes, nullptr, &outRanges,
         nullptr, &stats.FilesSkippedSyncResident, &stats.FilesSkippedBudget,
-        &stats.BytesPlanned);
+        &stats.BytesPlanned, activeLang);
     stats.RangesPlanned = outRanges.size();
     return stats;
 }
