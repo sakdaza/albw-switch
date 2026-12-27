@@ -10833,7 +10833,7 @@ int main() {
             // Wave 7 check: Full Map, Items/Gear/System gold borders, circular
             // minimap outer ring, and Kinsta prompt pill must all sit cleanly
             // above the bottom-left FPS pill at both 720p and 1080p.
-            for (const auto [vw, vh] : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
+            for (const auto& [vw, vh] : std::array<std::pair<float, float>, 2>{{{1280.0F, 720.0F}, {1920.0F, 1080.0F}}}) {
                 const float s = vh / 720.0F;
                 const float fpsFont = std::max(14.0F, std::round(vh / 40.0F));
                 const float fpsPadY = std::round(fpsFont * 0.22F);
