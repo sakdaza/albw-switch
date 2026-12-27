@@ -2113,19 +2113,27 @@ void DrawDungeonKeysHud(StarboardCtr::TitleOverlayCanvas& canvas, const AlbwMenu
             // Visible digit core spans rows 6..18 out of 24 (center at row 12.5),
             // so cy - cellDrawH * 0.52 aligns digits dead-centre on the key icon.
             const float dy = std::round(cy - cellDrawH * 0.52F);
-            const float padU = 2.0F / static_cast<float>(atlas.RupeeDigitCellW * 10U);
-            const float padV = 2.0F / static_cast<float>(atlas.RupeeDigitCellH);
-            const float cellU = 0.1F;
+            const float stripW = static_cast<float>(atlas.RupeeDigitCellW * 10U);
+            const float stripH = static_cast<float>(atlas.RupeeDigitCellH);
+            const float cellW = static_cast<float>(atlas.RupeeDigitCellW);
+            const float padX = static_cast<float>(atlas.RupeeDigitPadX);
+            const float padY = static_cast<float>(atlas.RupeeDigitPadY);
+            const float glyphW = atlas.RupeeDigitGlyphW > 0U
+                                     ? static_cast<float>(atlas.RupeeDigitGlyphW)
+                                     : std::max(1.0F, cellW - padX * 2.0F);
+            const float glyphH = atlas.RupeeDigitGlyphH > 0U
+                                     ? static_cast<float>(atlas.RupeeDigitGlyphH)
+                                     : std::max(1.0F, stripH - padY * 2.0F);
             for (size_t i = 0U; i < digitCount; ++i) {
                 const int d = numBuf[i] - '0';
                 if (d < 0 || d > 9) {
                     continue;
                 }
                 const float dx = std::round(curX + static_cast<float>(i) * digitStep);
-                const float u0 = static_cast<float>(d) * cellU + padU;
-                const float u1 = static_cast<float>(d + 1) * cellU - padU;
-                const float v0 = padV;
-                const float v1 = 1.0F - padV;
+                const float u0 = (static_cast<float>(d) * cellW + padX) / stripW;
+                const float u1 = (static_cast<float>(d) * cellW + padX + glyphW) / stripW;
+                const float v0 = padY / stripH;
+                const float v1 = (padY + glyphH) / stripH;
                 canvas.Image(atlas.RupeeDigitsTex, {dx + shadowDx, dy + shadowDy, cellDrawW, cellDrawH},
                              u0, v0, u1, v1, shadowCol);
                 canvas.Image(atlas.RupeeDigitsTex, {dx, dy, cellDrawW, cellDrawH},

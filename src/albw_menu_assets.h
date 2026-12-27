@@ -34,12 +34,12 @@ namespace detail {
     return (colour & 0x00FFFFFFU) | (static_cast<uint32_t>(a + 0.5F) << 24U);
 }
 
-// 2048 x 1024 HD icon atlas (16 x 8 grid of 128 x 128 cells with 1px transparent
-// border padding so bilinear filtering never bleeds across cells). Automatically
-// reloads when HD texture packs finish indexing or UI upscaling toggles.
+// 2048 x 1024 HD icon atlas (16 x 8 grid of 128 x 128 cells with 4px transparent
+// border padding so bilinear + 3-level mipmap filtering never bleeds across cells).
+// Automatically reloads when HD texture packs finish indexing or UI upscaling toggles.
 struct AlbwIconAtlas {
     static constexpr uint32_t kCell = 128U;
-    static constexpr uint32_t kPad = 1U;
+    static constexpr uint32_t kPad = 4U;
     static constexpr uint32_t kMaxIconExtent = kCell - kPad * 2U;
     static constexpr uint32_t kColumns = 16U;
     static constexpr uint32_t kRowCount = 8U;
@@ -70,6 +70,10 @@ struct AlbwIconAtlas {
     uint32_t RupeeDigitsTex = 0U;
     uint32_t RupeeDigitCellW = 0U;
     uint32_t RupeeDigitCellH = 0U;
+    uint32_t RupeeDigitGlyphW = 0U;
+    uint32_t RupeeDigitGlyphH = 0U;
+    uint32_t RupeeDigitPadX = 0U;
+    uint32_t RupeeDigitPadY = 0U;
     std::array<float, 10> RupeeDigitLeftFrac{};
     std::array<float, 10> RupeeDigitRightFrac{};
     bool Phase1Uploaded = false;
@@ -151,6 +155,10 @@ struct AlbwIconAtlasStaging {
     Standalone RupeeDigits{};
     uint32_t RupeeDigitCellW = 0U;
     uint32_t RupeeDigitCellH = 0U;
+    uint32_t RupeeDigitGlyphW = 0U;
+    uint32_t RupeeDigitGlyphH = 0U;
+    uint32_t RupeeDigitPadX = 0U;
+    uint32_t RupeeDigitPadY = 0U;
     std::array<float, 10> RupeeDigitLeftFrac{};
     std::array<float, 10> RupeeDigitRightFrac{};
 };
@@ -218,11 +226,17 @@ inline void StripA4FontOutlineHalo(std::vector<uint8_t>& rgba8) noexcept {
 
 inline void BuildRupeeDigitStrip(uint8_t regionCode, AlbwIconAtlasStaging::Standalone& outStrip,
                                  uint32_t& outCellW, uint32_t& outCellH,
+                                 uint32_t& outGlyphW, uint32_t& outGlyphH,
+                                 uint32_t& outPadX, uint32_t& outPadY,
                                  std::array<float, 10>& outLeftFrac,
                                  std::array<float, 10>& outRightFrac) {
     outStrip = {};
     outCellW = 0U;
     outCellH = 0U;
+    outGlyphW = 0U;
+    outGlyphH = 0U;
+    outPadX = 0U;
+    outPadY = 0U;
     outLeftFrac.fill(0.20F);
     outRightFrac.fill(0.75F);
     std::array<std::string_view, 4> archives{
@@ -260,15 +274,23 @@ inline void BuildRupeeDigitStrip(uint8_t regionCode, AlbwIconAtlasStaging::Stand
         maxH = std::max(maxH, g->Height);
         glyphs[d] = std::move(*g);
     }
-    constexpr uint32_t kPad = 2U;
-    const uint32_t cellW = maxW + kPad * 2U;
-    const uint32_t cellH = maxH + kPad * 2U;
+    // Keep >= 4px transparent moat on all 4 sides and 16px-aligned cell dimensions
+    // so 3-level mipmaps (Mip0..2) minify cleanly at 720p handheld with zero bleed.
+    constexpr uint32_t kMinPad = 4U;
+    const uint32_t cellW = (maxW + kMinPad * 2U + 15U) & ~15U;
+    const uint32_t cellH = (maxH + kMinPad * 2U + 15U) & ~15U;
+    const uint32_t padX = (cellW - maxW) / 2U;
+    const uint32_t padY = (cellH - maxH) / 2U;
     const uint32_t stripW = cellW * 10U;
     outStrip.Width = stripW;
     outStrip.Height = cellH;
     outStrip.Rgba8.assign(static_cast<size_t>(stripW) * cellH * 4U, 0U);
     outCellW = cellW;
     outCellH = cellH;
+    outGlyphW = maxW;
+    outGlyphH = maxH;
+    outPadX = padX;
+    outPadY = padY;
     for (uint32_t d = 0U; d < 10U; ++d) {
         StripA4FontOutlineHalo(glyphs[d].Rgba8);
         uint32_t minVisibleX = glyphs[d].Width;
@@ -276,7 +298,7 @@ inline void BuildRupeeDigitStrip(uint8_t regionCode, AlbwIconAtlasStaging::Stand
         for (uint32_t y = 0U; y < glyphs[d].Height; ++y) {
             const uint8_t* src = glyphs[d].Rgba8.data() + static_cast<size_t>(y) * glyphs[d].Width * 4U;
             uint8_t* dst = outStrip.Rgba8.data() +
-                           (static_cast<size_t>(y + kPad) * stripW + d * cellW + kPad) * 4U;
+                           (static_cast<size_t>(y + padY) * stripW + d * cellW + padX) * 4U;
             std::copy(src, src + static_cast<size_t>(glyphs[d].Width) * 4U, dst);
             for (uint32_t x = 0U; x < glyphs[d].Width; ++x) {
                 if (src[x * 4U + 3U] >= 64U) {
@@ -286,10 +308,10 @@ inline void BuildRupeeDigitStrip(uint8_t regionCode, AlbwIconAtlasStaging::Stand
             }
         }
         outLeftFrac[d] = minVisibleX < glyphs[d].Width
-                             ? static_cast<float>(minVisibleX + kPad) / static_cast<float>(cellW)
+                             ? static_cast<float>(minVisibleX) / static_cast<float>(maxW)
                              : 0.22F;
         outRightFrac[d] = maxVisibleX > 0U
-                              ? static_cast<float>(maxVisibleX + kPad) / static_cast<float>(cellW)
+                              ? static_cast<float>(maxVisibleX) / static_cast<float>(maxW)
                               : 0.72F;
     }
 }
@@ -405,6 +427,10 @@ inline void WarmMenuAssetsAsync(uint8_t regionCode = 0U, bool waitForReady = fal
         AlbwIconAtlasStaging::Standalone rupeeDigits = std::move(staging.RupeeDigits);
         const uint32_t rupeeDigitCellW = staging.RupeeDigitCellW;
         const uint32_t rupeeDigitCellH = staging.RupeeDigitCellH;
+        const uint32_t rupeeDigitGlyphW = staging.RupeeDigitGlyphW;
+        const uint32_t rupeeDigitGlyphH = staging.RupeeDigitGlyphH;
+        const uint32_t rupeeDigitPadX = staging.RupeeDigitPadX;
+        const uint32_t rupeeDigitPadY = staging.RupeeDigitPadY;
         const auto rupeeDigitLeftFrac = staging.RupeeDigitLeftFrac;
         const auto rupeeDigitRightFrac = staging.RupeeDigitRightFrac;
         staging.Ready = false;
@@ -431,6 +457,10 @@ inline void WarmMenuAssetsAsync(uint8_t regionCode = 0U, bool waitForReady = fal
         if (atlas.RupeeDigitsTex != 0U && rupeeDigitCellW > 0U && rupeeDigitCellH > 0U) {
             atlas.RupeeDigitCellW = rupeeDigitCellW;
             atlas.RupeeDigitCellH = rupeeDigitCellH;
+            atlas.RupeeDigitGlyphW = rupeeDigitGlyphW;
+            atlas.RupeeDigitGlyphH = rupeeDigitGlyphH;
+            atlas.RupeeDigitPadX = rupeeDigitPadX;
+            atlas.RupeeDigitPadY = rupeeDigitPadY;
             atlas.RupeeDigitLeftFrac = rupeeDigitLeftFrac;
             atlas.RupeeDigitRightFrac = rupeeDigitRightFrac;
         }
@@ -513,6 +543,10 @@ inline void WarmMenuAssetsAsync(uint8_t regionCode = 0U, bool waitForReady = fal
                 AlbwIconAtlasStaging::Standalone rupeeDigits{};
                 uint32_t rupeeDigitCellW = 0U;
                 uint32_t rupeeDigitCellH = 0U;
+                uint32_t rupeeDigitGlyphW = 0U;
+                uint32_t rupeeDigitGlyphH = 0U;
+                uint32_t rupeeDigitPadX = 0U;
+                uint32_t rupeeDigitPadY = 0U;
                 std::array<float, 10> rupeeDigitLeftFrac{};
                 std::array<float, 10> rupeeDigitRightFrac{};
                 rupeeDigitLeftFrac.fill(0.20F);
@@ -527,6 +561,7 @@ inline void WarmMenuAssetsAsync(uint8_t regionCode = 0U, bool waitForReady = fal
                 }
                 if (!cancelled()) {
                     BuildRupeeDigitStrip(regionCode, rupeeDigits, rupeeDigitCellW, rupeeDigitCellH,
+                                         rupeeDigitGlyphW, rupeeDigitGlyphH, rupeeDigitPadX, rupeeDigitPadY,
                                          rupeeDigitLeftFrac, rupeeDigitRightFrac);
                 }
                 for (const std::string_view icon : {"DestinationIcon"}) {
@@ -567,6 +602,10 @@ inline void WarmMenuAssetsAsync(uint8_t regionCode = 0U, bool waitForReady = fal
                     st.RupeeDigits = std::move(rupeeDigits);
                     st.RupeeDigitCellW = rupeeDigitCellW;
                     st.RupeeDigitCellH = rupeeDigitCellH;
+                    st.RupeeDigitGlyphW = rupeeDigitGlyphW;
+                    st.RupeeDigitGlyphH = rupeeDigitGlyphH;
+                    st.RupeeDigitPadX = rupeeDigitPadX;
+                    st.RupeeDigitPadY = rupeeDigitPadY;
                     st.RupeeDigitLeftFrac = rupeeDigitLeftFrac;
                     st.RupeeDigitRightFrac = rupeeDigitRightFrac;
                     st.AssetGen = gen;
