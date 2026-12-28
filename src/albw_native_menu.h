@@ -155,6 +155,8 @@ struct AlbwMenuState {
     std::array<char, 96> WarpLastDestName{};
     uint8_t WarpLastDestNameLen = 0U;
     uint8_t PauseCloseHoldFrames = 0U;
+    bool PauseCloseWaitForEquip = false;
+    uint8_t PauseCloseWaitEquipBudget = 0U;
     uint8_t MapPictureHoldFrames = 0U;
     bool KinstaTutorialOpened = false;
     double ClosedAt = 0.0;
@@ -1159,6 +1161,8 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
         menu.WarpTopUiTailFrames = 0U;
         menu.WarpLastDestNameLen = 0U;
         menu.PauseCloseHoldFrames = 0U;
+        menu.PauseCloseWaitForEquip = false;
+        menu.PauseCloseWaitEquipBudget = 0U;
         menu.MapPictureHoldFrames = 0U;
     }
     if (shared.WarpRejected) {
@@ -1245,6 +1249,17 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
             if (!snapshot.PlayerValid || input.Blocked || input.HideHud ||
                 snapshot.PauseMenuActive || snapshot.WarpActive) {
                 menu.PauseCloseHoldFrames = 0U;
+                menu.PauseCloseWaitForEquip = false;
+                menu.PauseCloseWaitEquipBudget = 0U;
+            } else if (menu.PauseCloseWaitForEquip) {
+                const bool slotsCommitted = !shared.Request.Pending &&
+                    snapshot.SlotY == menu.ShownY && snapshot.SlotX == menu.ShownX;
+                if (slotsCommitted || menu.PauseCloseWaitEquipBudget == 0U) {
+                    menu.PauseCloseWaitForEquip = false;
+                    menu.PauseCloseWaitEquipBudget = 0U;
+                } else {
+                    --menu.PauseCloseWaitEquipBudget;
+                }
             } else {
                 --menu.PauseCloseHoldFrames;
             }
@@ -1257,6 +1272,8 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
         if (snapshot.WarpActive && !warpHiddenNow && !input.Blocked) {
             menu.Open = true;
             menu.PauseCloseHoldFrames = 0U;
+            menu.PauseCloseWaitForEquip = false;
+            menu.PauseCloseWaitEquipBudget = 0U;
             menu.Tab = AlbwMenuTab::Map;
             menu.OpenedAt = input.Seconds;
             menu.ChangedAt = input.Seconds;
@@ -1355,6 +1372,8 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
         if (openMap || openPause) {
             menu.Open = true;
             menu.PauseCloseHoldFrames = 0U;
+            menu.PauseCloseWaitForEquip = false;
+            menu.PauseCloseWaitEquipBudget = 0U;
             menu.Tab = openMap ? AlbwMenuTab::Map : AlbwMenuTab::Items;
             menu.OpenedAt = input.Seconds;
             menu.ChangedAt = input.Seconds;
@@ -1389,6 +1408,9 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
                 shared.Action = {true, AlbwMenuActionKind::ZoomOut, 0.0F, 0.0F, 0U};
                 result.SwallowButtons |= B::ZL;
             }
+        }
+        if (menu.PauseCloseHoldFrames > 0U && menu.PauseCloseWaitForEquip) {
+            result.SwallowButtons |= (B::Y | B::X);
         }
         return result;
     }
@@ -1523,8 +1545,13 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
         const bool holdPauseClose = (menu.Tab != AlbwMenuTab::Map) &&
                                     snapshot.PlayerValid && !snapshot.PauseMenuActive &&
                                     !input.HideHud && !input.Blocked;
+        const bool equipCommitPending =
+            holdPauseClose &&
+            (shared.Request.Pending || snapshot.SlotY != menu.ShownY || snapshot.SlotX != menu.ShownX);
         menu.Open = false;
-        menu.PauseCloseHoldFrames = holdPauseClose ? 1U : 0U;
+        menu.PauseCloseWaitForEquip = equipCommitPending;
+        menu.PauseCloseWaitEquipBudget = equipCommitPending ? 12U : 0U;
+        menu.PauseCloseHoldFrames = equipCommitPending ? 2U : (holdPauseClose ? 1U : 0U);
         menu.KinstaTutorialOpened = false;
         menu.ClosingToSettings = false;
         menu.ClosingToQuitConfirm = false;
@@ -2002,6 +2029,7 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
     }
     return (shared.Snapshot.KinstaTutorialActive ||
             (shared.Snapshot.EventActive && shared.Snapshot.KinstaMapOpen) ||
+            (!menu.Open && menu.PauseCloseHoldFrames > 0U) ||
             (menu.MinimapEnabled && !menu.HideHud))
                ? Mode::Fresh
                : Mode::AsShown;

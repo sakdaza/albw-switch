@@ -1184,6 +1184,47 @@ void TestCameraZoomAndAutoReset() {
                         ApproxEqual(panHooks.SmoothDistScale(), panScales.back(), 1e-3F),
                     "post-pan frame matches final pan frame continuously in both position and zoom");
 
+            // Regression: Irene's Bell takeoff in Cucco Ranch (Area 23, road Y = 0.0, north seam Z = 32.0):
+            // when Link leaves the ground onto Irene's broom (groundObj cleared / cutscene active) and
+            // playerY + camAt[1] rise to +2.0..+2.8m above the road, interiorYLow must stay anchored
+            // at the grounded road plane Y = 0.0 so the top frustum ray at Y = 0.0 never leaks past
+            // Z = 32.0 into royal-blue sky void.
+            {
+                constexpr uint32_t kGroundObj = 0x08135000U;
+                sim.Mem.PutU32(SyntheticAlbw::kPlayerAction + 0x1CU, kGroundObj);
+                sim.Mem.PutU8(kGroundObj + 0x324U, 0x01U);
+                sim.Mem.PutU8(kGroundObj + 0x168U, 0x00U);
+                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 0);
+                sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 4U, 0.0F);
+                const float groundedAtZ = stepCam(-78.0F, 0.7F, 39.0F);
+                // Now Irene arrives, dialogue closes, and Link hops onto her broom (airborne + cutscene).
+                sim.Mem.PutU8(kGroundObj + 0x324U, 0x00U);
+                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 1);
+                sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 4U, 2.2F);
+                float liftedAtZ = groundedAtZ;
+                for (int f = 0; f < 30; ++f) {
+                    liftedAtZ = stepCam(-78.0F, 2.6F, 39.0F);
+                }
+                // Check north frustum ray projected onto the road plane Y = 0.0 at rendered zoom!
+                const float distScale = panHooks.SmoothDistScale();
+                const float camPosY = 2.6F + 22.0F;
+                const float camPosZ = liftedAtZ + 11.5F;
+                const float fLen = std::hypot(22.0F, 11.5F);
+                const float fy = -22.0F / fLen;
+                const float fz = -11.5F / fLen;
+                const float uy = -fz;
+                const float uz = fy;
+                const float ty = std::tan(24.0F * 0.5F * 3.14159265F / 180.0F) * distScale;
+                const float rayDy = fy + ty * uy;
+                const float rayDz = fz + ty * uz;
+                const float northRoadZ = camPosZ + ((0.0F - camPosY) / rayDy) * rayDz;
+                Require(northRoadZ >= 31.98F,
+                        "Irene broom takeoff in Area 23 must keep road plane Y=0.0 inside north seam Z>=32.0 (zero blue void)");
+                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 0);
+                sim.Mem.PutU32(SyntheticAlbw::kPlayerAction + 0x1CU, 0U);
+                sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 4U, 0.0F);
+            }
+
             // Regression: real ALBW border pan (e.g. A34 -> A27) ends its 34-frame
             // countdown (rem=33/34..0/34) with a 1-frame settle timer (rem=0/1) before
             // rem=-1/1. The rem=0/1 timer reset must advance monotonically halfway to
@@ -11014,6 +11055,54 @@ int main() {
                 (void)AlbwMenuHandleInput(ps, pi);
                 Require(ps.Menu.PauseCloseHoldFrames == 0U && AlbwDungeonKeysHudVisible(ps),
                         "PauseCloseHoldFrames expires cleanly on the next frame once fresh HUD frame presents");
+
+                // 1b) Closing Items right after equipping a new item holds the panel across
+                //     the guest slot commit + 2 fresh lower-screen redraw frames so the old
+                //     [Y]/[X] item icon never flashes for 1 frame after unpausing.
+                ps = {};
+                ps.Snapshot.PlayerValid = true;
+                ps.Snapshot.World = 0;
+                ps.Snapshot.Hp = 12U;
+                ps.Snapshot.MaxHp = 12U;
+                ps.Snapshot.SlotY = AlbwInv::kBow;
+                ps.Snapshot.SlotX = AlbwInv::kBombs;
+                ps.Menu.Open = true;
+                ps.Menu.Tab = AlbwMenuTab::Items;
+                ps.Menu.ShownY = AlbwInv::kTornadoRod;
+                ps.Menu.ShownX = AlbwInv::kBombs;
+                ps.Request.Pending = true;
+                ps.Request.Y = AlbwInv::kTornadoRod;
+                ps.Request.X = AlbwInv::kBombs;
+                pi.Seconds = 21.0;
+                pi.Pressed = StarboardCtr::TitleOverlayButton::B;
+                const auto equipCloseRes = AlbwMenuHandleInput(ps, pi);
+                Require(!ps.Menu.Open && !ps.WantWorldPause && !equipCloseRes.HideHud &&
+                            ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 2U &&
+                            AlbwOverlayVisible(ps) &&
+                            AlbwLowerPictureMode(ps) == StarboardCtr::TitleOverlayLowerPicture::Fresh,
+                        "Closing Items with pending equip unpauses guest while holding panel & Fresh lower capture");
+                pi.Seconds = 21.017;
+                pi.Pressed = 0U;
+                const auto waitRes = AlbwMenuHandleInput(ps, pi);
+                Require(ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 2U &&
+                            (waitRes.SwallowButtons & StarboardCtr::TitleOverlayButton::Y) != 0U &&
+                            AlbwOverlayVisible(ps),
+                        "Equip close hold waits for guest slot commit and blocks stale Y/X press");
+                ps.Request.Pending = false;
+                ps.Snapshot.SlotY = AlbwInv::kTornadoRod;
+                pi.Seconds = 21.034;
+                (void)AlbwMenuHandleInput(ps, pi);
+                Require(!ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 2U &&
+                            AlbwOverlayVisible(ps),
+                        "Once guest commits SlotY, equip close hold transitions to 2-frame lower redraw tail");
+                pi.Seconds = 21.051;
+                (void)AlbwMenuHandleInput(ps, pi);
+                Require(ps.Menu.PauseCloseHoldFrames == 1U && AlbwOverlayVisible(ps),
+                        "Equip close hold retains panel across redraw frame 1");
+                pi.Seconds = 21.068;
+                (void)AlbwMenuHandleInput(ps, pi);
+                Require(ps.Menu.PauseCloseHoldFrames == 0U && !AlbwOverlayVisible(ps),
+                        "Equip close hold lifts cleanly once fresh [Y]/[X] HUD frame is ready");
                 ps = {};
             }
 

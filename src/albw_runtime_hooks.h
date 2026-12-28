@@ -794,6 +794,8 @@ class AlbwRuntimeHooks {
         mSmoothEdgeShiftZ = 0.0F;
         mHasSmoothInteriorGroundY = false;
         mSmoothInteriorGroundY = 0.0F;
+        mHasGroundedPlayerY = false;
+        mLastGroundedPlayerY = 0.0F;
         mCrossingDelaySuppressFrames = 0U;
         mSuppressInputFrameDelay.store(false, std::memory_order_relaxed);
         mActiveOverworldWorld = -1;
@@ -4396,6 +4398,7 @@ class AlbwRuntimeHooks {
                             mEdgeShiftBlending = false;
                             mWasWallMergeActive = false;
                             mHasSmoothInteriorGroundY = false;
+                            mHasGroundedPlayerY = false;
                         }
 
                         const bool cutsceneEventActive = IsCutsceneOrEventActive(memory);
@@ -4487,6 +4490,10 @@ class AlbwRuntimeHooks {
                             mLastSteadyCam = {};
                             mZoomReturnDepth = 0U;
                             mSpanShrinking = false;
+                            mHasGroundedPlayerY = false;
+                        }
+                        if (mActiveOverworldWorld != overworldWorld) {
+                            mHasGroundedPlayerY = false;
                         }
                         mActiveOverworldWorld = overworldWorld;
                         mActiveOverworldArea = resolvedArea;
@@ -4519,6 +4526,7 @@ class AlbwRuntimeHooks {
                         // South / Cucco Ranch North).
                         float playerY = camAt[1];
                         bool havePlayerY = false;
+                        bool playerGrounded = false;
                         if (playerCtxOk) {
                             uint32_t pyBits = 0U;
                             if (ReadU32(memory, playerCtx.PlayerData + kPlayerDataPositionOffset + 4U, pyBits)) {
@@ -4528,6 +4536,37 @@ class AlbwRuntimeHooks {
                                     havePlayerY = true;
                                 }
                             }
+                            uint32_t groundObj = 0U;
+                            if (ReadU32(memory, playerCtx.PlayerAction + 0x1CU, groundObj) &&
+                                IsValidHeapPtr(groundObj)) {
+                                uint8_t groundFlags = 0U;
+                                uint8_t groundAlt = 0U;
+                                if (ReadU8(memory, groundObj + 0x324U, groundFlags) &&
+                                    ReadU8(memory, groundObj + 0x168U, groundAlt)) {
+                                    playerGrounded = ((groundFlags & 0x09U) != 0U || groundAlt != 0U);
+                                } else {
+                                    playerGrounded = true;
+                                }
+                            }
+                        }
+                        if (havePlayerY) {
+                            if (playerGrounded) {
+                                mLastGroundedPlayerY = playerY;
+                                mHasGroundedPlayerY = true;
+                            } else if (mHasGroundedPlayerY && playerY < mLastGroundedPlayerY) {
+                                mLastGroundedPlayerY = playerY;
+                            }
+                        }
+                        // Anchor interior ground plane to the last grounded height
+                        // while Link is airborne or lifted during an overworld event
+                        // (e.g. Irene's Bell takeoff in Cucco Ranch Area 23, Tornado
+                        // Rod launch) so rising playerY/camAt[1] never drags
+                        // interiorYLow above the road and leaks top-edge blue void.
+                        const bool airborneOrEventLift =
+                            (mHasGroundedPlayerY && !playerGrounded) || cutsceneEventActive;
+                        float effectivePlayerY = playerY;
+                        if (havePlayerY && mHasGroundedPlayerY && airborneOrEventLift) {
+                            effectivePlayerY = std::min(playerY, mLastGroundedPlayerY);
                         }
                         // Normally playerY <= camAt[1] gives the true ground
                         // plane under Link. When Link stands on an upper cliff
@@ -4540,16 +4579,18 @@ class AlbwRuntimeHooks {
                         // top-edge sky-blue slivers.
                         float rawGroundY = camAt[1] - 1.0F;
                         if (havePlayerY) {
-                            if (playerY <= camAt[1]) {
-                                rawGroundY = playerY;
+                            if (effectivePlayerY <= camAt[1]) {
+                                rawGroundY = effectivePlayerY;
                             } else {
                                 const float aboveFrac =
-                                    std::clamp((playerY - camAt[1]) / 0.65F, 0.0F, 1.0F);
+                                    std::clamp((effectivePlayerY - camAt[1]) / 0.65F, 0.0F, 1.0F);
                                 rawGroundY = camAt[1] - 0.65F * aboveFrac;
                             }
                         }
+                        const float groundLowerFloor =
+                            airborneOrEventLift ? (camAt[1] - 5.0F) : (camAt[1] - 1.8F);
                         const float targetGroundY =
-                            std::clamp(rawGroundY, camAt[1] - 1.8F, camAt[1]);
+                            std::clamp(rawGroundY, groundLowerFloor, camAt[1]);
                         if (!mHasSmoothInteriorGroundY || mCameraZoomSnapNextGameplay ||
                             !mHasLastFinalCamAt) {
                             mSmoothInteriorGroundY = targetGroundY;
@@ -4902,15 +4943,17 @@ class AlbwRuntimeHooks {
 
                             float endRawGroundY = at[1] - 1.0F;
                             if (havePlayerY) {
-                                if (playerY <= at[1]) {
-                                    endRawGroundY = playerY;
+                                if (effectivePlayerY <= at[1]) {
+                                    endRawGroundY = effectivePlayerY;
                                 } else {
                                     const float aboveFrac =
-                                        std::clamp((playerY - at[1]) / 0.65F, 0.0F, 1.0F);
+                                        std::clamp((effectivePlayerY - at[1]) / 0.65F, 0.0F, 1.0F);
                                     endRawGroundY = at[1] - 0.65F * aboveFrac;
                                 }
                             }
-                            const float endGroundY = std::clamp(endRawGroundY, at[1] - 1.8F, at[1]);
+                            const float endGroundFloor =
+                                airborneOrEventLift ? (at[1] - 5.0F) : (at[1] - 1.8F);
+                            const float endGroundY = std::clamp(endRawGroundY, endGroundFloor, at[1]);
                             const float endYLow = endGroundY - 0.18F;
                             const float endYHigh = at[1] + 0.15F;
 
@@ -6445,6 +6488,7 @@ class AlbwRuntimeHooks {
             mHasPrevFinalCamAt = false;
             mHasLastOrigCamAt = false;
             mHasSmoothInteriorGroundY = false;
+            mHasGroundedPlayerY = false;
             mEdgeShiftBlending = false;
             mWasWallMergeActive = false;
             mCrossingDelaySuppressFrames = 0U;
@@ -7418,6 +7462,8 @@ class AlbwRuntimeHooks {
     int32_t mPreloadLastArea = -1;
     bool mHasSmoothInteriorGroundY = false;
     float mSmoothInteriorGroundY = 0.0F;
+    bool mHasGroundedPlayerY = false;
+    float mLastGroundedPlayerY = 0.0F;
     uint32_t mCrossingDelaySuppressFrames = 0U;
     std::atomic<bool> mSuppressInputFrameDelay{false};
     struct OverworldBorderPanState {

@@ -1294,7 +1294,7 @@ inline void RegisterTitleHooks() noexcept {
     h.ShowMiiSettings = false;
     h.ShowDistanceFogSetting = false;
     h.ShowMotionSettings = false;
-    h.DefaultDepthPrepassOff = true;
+    h.DefaultDepthPrepassOff = false;
     h.DefaultPostAoOff = true;
     h.DefaultTriggersAsShoulders = true;
     h.GpuScaleForceWorldTextures = true;
