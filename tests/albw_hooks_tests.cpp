@@ -536,14 +536,14 @@ void TestSignaturesAndRegionDetection() {
             "look=neutral vib=0.10 cas=0.16 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n";
         Require(defaults.size() == 8U &&
                     defaults[0].Filename == "deko3d_aniso" && defaults[0].Contents == "8\n" &&
-                    defaults[1].Filename == "deko3d_early_submit" && defaults[1].Contents == "0\n" &&
+                    defaults[1].Filename == "deko3d_early_submit" && defaults[1].Contents == "64\n" &&
                     defaults[2].Filename == "dynamic_resolution" && defaults[2].Contents == "2.5\n" &&
                     defaults[3].Filename == "fxaa" && defaults[3].Contents == "2\n" &&
                     defaults[4].Filename == "post_ao" && defaults[4].Contents == "0\n" &&
                     defaults[5].Filename == "post_bloom" && defaults[5].Contents == "1\n" &&
                     defaults[6].Filename == "post_grade" && defaults[6].Contents == "1\n" &&
                     defaults[7].Filename == "post_tune" && defaults[7].Contents == kExpectedPostTune,
-                "RegisterTitleHooks must wire Wave 13D defaults (aniso=8, early_submit=0, drs=2.5, fxaa=2 SMAA, post_ao=0, post_bloom=1, post_grade=1, post_tune)");
+                "RegisterTitleHooks must wire Wave 14 defaults (aniso=8, early_submit=64, drs=2.5, fxaa=2 SMAA, post_ao=0, post_bloom=1, post_grade=1, post_tune)");
 
         const auto tmpDir = std::filesystem::temp_directory_path() / "albw_hooks_default_cfg_test";
         std::error_code ec;
@@ -13253,8 +13253,8 @@ int main() {
                     "Post-wall-merge zoom recovery reaches >=90% of Very Far within 8 frames (~133 ms)");
         }
 
-        // 4) Wave 11 default configs (cas=0.10 casfar=0.0, post_ao=0, deko3d_early_submit=0)
-        //    + one-time safe SD migration (.albw_v3_wave11_tune).
+        // 4) Wave 14 default configs (aniso=8, early_submit=64, drs=2.5, fxaa=2 SMAA,
+        //    post_ao=0, post_bloom=1, post_grade=1, post_tune) + one-time safe SD migrations.
         {
             RegisterTitleHooks();
             const StarboardCtr::TitleHooks& th = StarboardCtr::GetTitleHooks();
@@ -13269,7 +13269,7 @@ int main() {
             bool hasFxaaSmaa = false;
             bool hasAniso8 = false;
             bool hasDrs25 = false;
-            bool hasEarlySubmitZero = false;
+            bool hasEarlySubmit64 = false;
             for (const auto& cf : th.DefaultConfigFiles) {
                 if (cf.Filename == "post_tune") {
                     foundPostTune = true;
@@ -13290,16 +13290,17 @@ int main() {
                 } else if (cf.Filename == "dynamic_resolution") {
                     hasDrs25 = (cf.Contents == "2.5\n");
                 } else if (cf.Filename == "deko3d_early_submit") {
-                    hasEarlySubmitZero = (cf.Contents == "0\n");
+                    hasEarlySubmit64 = (cf.Contents == "64\n");
                 }
             }
             Require(foundPostTune && hasNoEdgeAa && hasWave13dCas && hasCasFarZero && hasBloomTune &&
                         hasPostAoZero && hasPostBloomOne && hasPostGradeOne &&
-                        hasFxaaSmaa && hasAniso8 && hasDrs25 && hasEarlySubmitZero,
-                    "ALBW Wave 13D default configs include SMAA 1x (fxaa=2), 8x AF, DRS 2.5, CBC post_ao=0, post_bloom=1, and crisp post_tune");
+                        hasFxaaSmaa && hasAniso8 && hasDrs25 && hasEarlySubmit64,
+                    "ALBW Wave 14 default configs include SMAA 1x (fxaa=2), 8x AF, DRS 2.5, early_submit=64, CBC post_ao=0, post_bloom=1, and crisp post_tune");
             Require(kAlbwWave11MigrationMarker == ".albw_v3_wave11_tune" &&
-                        kAlbwPostTuneMigrationMarker == ".albw_v4_wave13d_tune",
-                    "Wave 11 and Wave 13D migration markers are distinct");
+                        kAlbwPostTuneMigrationMarker == ".albw_v4_wave13d_tune" &&
+                        kAlbwWave14EarlySubmitMigrationMarker == ".albw_v5_wave14_early_submit",
+                    "Wave 11, Wave 13D, and Wave 14 migration markers are distinct");
 
             const auto readAll = [](const std::filesystem::path& p) {
                 std::ifstream in(p, std::ios::binary);
@@ -13319,7 +13320,7 @@ int main() {
             Require(!MigrateAlbwPostTuneConfig(baseTmp / "missing"),
                     "MigrateAlbwPostTuneConfig is a no-op when config dir does not exist");
 
-            // (b) Untouched v1 cas=0.6 + fxaa=1 + aniso=4 + post_ao=1 + early_submit=64 migrates once + writes both markers.
+            // (b) Untouched v1 cas=0.6 + fxaa=1 + aniso=4 + post_ao=1 + early_submit=1 migrates once + writes all 3 markers.
             const auto dirNewLegacy = baseTmp / "legacy_edgeaa";
             std::filesystem::create_directories(dirNewLegacy, ec);
             writeAll(dirNewLegacy / "post_tune",
@@ -13327,30 +13328,33 @@ int main() {
             writeAll(dirNewLegacy / "fxaa", "1\n");
             writeAll(dirNewLegacy / "deko3d_aniso", "4\n");
             writeAll(dirNewLegacy / "post_ao", "1\n");
-            writeAll(dirNewLegacy / "deko3d_early_submit", "64\n");
+            writeAll(dirNewLegacy / "deko3d_early_submit", "1\n");
             Require(MigrateAlbwPostTuneConfig(dirNewLegacy),
-                    "Legacy untouched v1 configs migrate to Wave 13D");
+                    "Legacy untouched v1 configs migrate to Wave 14");
             Require(readAll(dirNewLegacy / "post_tune") == kAlbwDefaultPostTune &&
                         readAll(dirNewLegacy / "fxaa") == kAlbwDefaultFxaa &&
                         readAll(dirNewLegacy / "deko3d_aniso") == kAlbwDefaultDeko3dAniso &&
                         readAll(dirNewLegacy / "post_ao") == kAlbwDefaultPostAo &&
                         readAll(dirNewLegacy / "deko3d_early_submit") == kAlbwDefaultDeko3dEarlySubmit &&
                         std::filesystem::exists(dirNewLegacy / kAlbwWave11MigrationMarker, ec) &&
-                        std::filesystem::exists(dirNewLegacy / kAlbwPostTuneMigrationMarker, ec),
-                    "Migrated v1 configs match Wave 13D defaults and write both markers");
-            // Subsequent user edits back to fxaa=1, cas=0.6, or post_ao=1 must NEVER be overwritten once markers exist.
+                        std::filesystem::exists(dirNewLegacy / kAlbwPostTuneMigrationMarker, ec) &&
+                        std::filesystem::exists(dirNewLegacy / kAlbwWave14EarlySubmitMigrationMarker, ec),
+                    "Migrated v1 configs match Wave 14 defaults and write all three markers");
+            // Subsequent user edits back to fxaa=1, cas=0.6, post_ao=1, or early_submit=0 must NEVER be overwritten once markers exist.
             writeAll(dirNewLegacy / "post_tune",
                      "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n");
             writeAll(dirNewLegacy / "fxaa", "1\n");
             writeAll(dirNewLegacy / "post_ao", "1\n");
+            writeAll(dirNewLegacy / "deko3d_early_submit", "0\n");
             Require(!MigrateAlbwPostTuneConfig(dirNewLegacy),
-                    "Presence of markers prevents re-migrating after user edits post_tune, fxaa, or post_ao");
+                    "Presence of markers prevents re-migrating after user edits post_tune, fxaa, post_ao, or early_submit");
             Require(readAll(dirNewLegacy / "post_tune").find("cas=0.6") != std::string::npos &&
                         readAll(dirNewLegacy / "fxaa") == "1\n" &&
-                        readAll(dirNewLegacy / "post_ao") == "1\n",
-                    "Post-marker user edits to post_tune, fxaa, and post_ao are preserved");
+                        readAll(dirNewLegacy / "post_ao") == "1\n" &&
+                        readAll(dirNewLegacy / "deko3d_early_submit") == "0\n",
+                    "Post-marker user edits to post_tune, fxaa, post_ao, and early_submit are preserved");
 
-            // (c) Wave 11 install (.albw_v3_wave11_tune present) upgrades untouched Wave 11 post_tune + fxaa=1
+            // (c) Wave 11 install (.albw_v3_wave11_tune present) upgrades untouched Wave 11 post_tune + fxaa=1 + early_submit=0
             //     while strictly preserving a post-Wave-11 user choice to re-enable post_ao=1.
             const auto dirWave11 = baseTmp / "legacy_wave11";
             std::filesystem::create_directories(dirWave11, ec);
@@ -13359,12 +13363,31 @@ int main() {
                      "look=neutral vib=0.12 cas=0.10 casfar=0.0 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n");
             writeAll(dirWave11 / "fxaa", "1\n");
             writeAll(dirWave11 / "post_ao", "1\n");
+            writeAll(dirWave11 / "deko3d_early_submit", "0\n");
             Require(MigrateAlbwPostTuneConfig(dirWave11) &&
                         readAll(dirWave11 / "post_tune") == kAlbwDefaultPostTune &&
                         readAll(dirWave11 / "fxaa") == kAlbwDefaultFxaa &&
                         readAll(dirWave11 / "post_ao") == "1\n" &&
-                        std::filesystem::exists(dirWave11 / kAlbwPostTuneMigrationMarker, ec),
-                    "Wave 11 install upgrades untouched post_tune and fxaa=1 to Wave 13D while preserving user post_ao=1");
+                        readAll(dirWave11 / "deko3d_early_submit") == kAlbwDefaultDeko3dEarlySubmit &&
+                        std::filesystem::exists(dirWave11 / kAlbwPostTuneMigrationMarker, ec) &&
+                        std::filesystem::exists(dirWave11 / kAlbwWave14EarlySubmitMigrationMarker, ec),
+                    "Wave 11 install upgrades untouched post_tune, fxaa=1, and early_submit=0 to Wave 14 while preserving user post_ao=1");
+
+            // (c2) Wave 13D install (v3 + v4 markers present) upgrades untouched early_submit=0 -> 64
+            //      while preserving user post_ao=1 and fxaa=1.
+            const auto dirWave13d = baseTmp / "legacy_wave13d";
+            std::filesystem::create_directories(dirWave13d, ec);
+            writeAll(dirWave13d / kAlbwWave11MigrationMarker, "1\n");
+            writeAll(dirWave13d / kAlbwPostTuneMigrationMarker, "1\n");
+            writeAll(dirWave13d / "fxaa", "1\n");
+            writeAll(dirWave13d / "post_ao", "1\n");
+            writeAll(dirWave13d / "deko3d_early_submit", "0\n");
+            Require(MigrateAlbwPostTuneConfig(dirWave13d) &&
+                        readAll(dirWave13d / "fxaa") == "1\n" &&
+                        readAll(dirWave13d / "post_ao") == "1\n" &&
+                        readAll(dirWave13d / "deko3d_early_submit") == kAlbwDefaultDeko3dEarlySubmit &&
+                        std::filesystem::exists(dirWave13d / kAlbwWave14EarlySubmitMigrationMarker, ec),
+                    "Wave 13D install upgrades untouched early_submit=0 to 64 while preserving user fxaa and post_ao");
 
             // (d) Untouched v2 cas=0.22 and v1 pre-edgeaa migrate cleanly.
             const auto dirV2Legacy = baseTmp / "legacy_v2";
@@ -13374,8 +13397,9 @@ int main() {
                      "look=neutral vib=0.12 cas=0.22 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n");
             Require(MigrateAlbwPostTuneConfig(dirV2Legacy) &&
                         readAll(dirV2Legacy / "post_tune") == kAlbwDefaultPostTune &&
-                        std::filesystem::exists(dirV2Legacy / kAlbwPostTuneMigrationMarker, ec),
-                    "Untouched v2 cas=0.22 post_tune migrates cleanly to Wave 13D");
+                        std::filesystem::exists(dirV2Legacy / kAlbwPostTuneMigrationMarker, ec) &&
+                        std::filesystem::exists(dirV2Legacy / kAlbwWave14EarlySubmitMigrationMarker, ec),
+                    "Untouched v2 cas=0.22 post_tune migrates cleanly to Wave 14");
 
             const auto dirOldLegacy = baseTmp / "legacy_pre_edgeaa";
             std::filesystem::create_directories(dirOldLegacy, ec);
@@ -13383,7 +13407,7 @@ int main() {
                      "look=neutral vib=0.12 cas=0.6 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0");
             Require(MigrateAlbwPostTuneConfig(dirOldLegacy) &&
                         readAll(dirOldLegacy / "post_tune") == kAlbwDefaultPostTune,
-                    "Legacy untouched pre-edgeaa cas=0.6 post_tune migrates cleanly to Wave 13D");
+                    "Legacy untouched pre-edgeaa cas=0.6 post_tune migrates cleanly to Wave 14");
 
             // (e) Custom user edits (including fxaa=0, explicit MSAA, custom post_tune/early_submit) are preserved.
             const auto dirCustom = baseTmp / "custom";
@@ -13397,7 +13421,8 @@ int main() {
                         readAll(dirCustom / "post_tune") == kCustomTune &&
                         readAll(dirCustom / "fxaa") == "0\n" &&
                         readAll(dirCustom / "deko3d_early_submit") == "32\n" &&
-                        std::filesystem::exists(dirCustom / kAlbwPostTuneMigrationMarker, ec),
+                        std::filesystem::exists(dirCustom / kAlbwPostTuneMigrationMarker, ec) &&
+                        std::filesystem::exists(dirCustom / kAlbwWave14EarlySubmitMigrationMarker, ec),
                     "Custom user post_tune, fxaa=0, and deko3d_early_submit are strictly preserved byte-for-byte");
 
             const auto dirMsaaCustom = baseTmp / "custom_msaa";
@@ -13418,7 +13443,8 @@ int main() {
                         !std::filesystem::exists(dirEmpty / "post_ao", ec) &&
                         !std::filesystem::exists(dirEmpty / "deko3d_early_submit", ec) &&
                         std::filesystem::exists(dirEmpty / kAlbwWave11MigrationMarker, ec) &&
-                        std::filesystem::exists(dirEmpty / kAlbwPostTuneMigrationMarker, ec),
+                        std::filesystem::exists(dirEmpty / kAlbwPostTuneMigrationMarker, ec) &&
+                        std::filesystem::exists(dirEmpty / kAlbwWave14EarlySubmitMigrationMarker, ec),
                     "Config directory missing files leaves seeding to SeedMissingConfigFiles and writes markers");
 
             std::filesystem::remove_all(baseTmp, ec);

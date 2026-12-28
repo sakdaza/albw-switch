@@ -1040,20 +1040,27 @@ inline constexpr std::string_view kAlbwDefaultDynamicResolution = "2.5\n";
 inline constexpr std::string_view kAlbwDefaultPostAo = "0\n";
 inline constexpr std::string_view kAlbwDefaultPostBloom = "1\n";
 inline constexpr std::string_view kAlbwDefaultPostGrade = "1\n";
-inline constexpr std::string_view kAlbwDefaultDeko3dEarlySubmit = "0\n";
+inline constexpr std::string_view kAlbwDefaultDeko3dEarlySubmit = "64\n";
 inline constexpr std::string_view kAlbwWave11MigrationMarker = ".albw_v3_wave11_tune";
 inline constexpr std::string_view kAlbwPostTuneMigrationMarker = ".albw_v4_wave13d_tune";
+inline constexpr std::string_view kAlbwWave14EarlySubmitMigrationMarker = ".albw_v5_wave14_early_submit";
 
 // One-time safe SD config migration:
 // - Wave 11 (.albw_v3_wave11_tune): updates untouched default post_ao (1 -> 0)
-//   and deko3d_early_submit (64/1 -> 0) to unlock Maxwell Z24S8 CBC depth
-//   compression + HW ZCULL while preserving any post-Wave-11 user AO choice.
+//   to unlock Maxwell Z24S8 CBC depth compression + HW ZCULL while preserving
+//   any post-Wave-11 user AO choice.
 // - Wave 13D (.albw_v4_wave13d_tune): updates untouched v1/v2/v3 post_tune to
 //   Wave 13D clarity/bloom calibration (cas=0.16 casfar=0.0 bloom=0.10
 //   bloomth=0.80 gi=0.16), untouched stock fxaa (1 -> 2 SMAA 1x when MSAA is
 //   off), and untouched deko3d_aniso (4 -> 8), strictly preserving custom user
-//   edits. Missing files (including dynamic_resolution=2.5, deko3d_aniso=8,
-//   post_bloom=1, fxaa=2) are seeded cleanly by SeedMissingConfigFiles.
+//   edits.
+// - Wave 14 (.albw_v5_wave14_early_submit): aligns untouched deko3d_early_submit
+//   (0/1/empty -> 64) with SM3DL, MM3D, MSR, and NSMB2 now that Wave 13B-3 caps
+//   steady-state frames at 1 early kickoff and Wave 14A adds the 3-chunk GPFIFO
+//   safety valve, while strictly preserving custom overrides and post-marker edits.
+// Missing files (including dynamic_resolution=2.5, deko3d_aniso=8,
+// deko3d_early_submit=64, post_bloom=1, fxaa=2) are seeded cleanly by
+// SeedMissingConfigFiles.
 // Returns true when at least one config file was rewritten.
 inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) noexcept {
     try {
@@ -1063,6 +1070,7 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
         }
         const auto wave11MarkerPath = configDir / kAlbwWave11MigrationMarker;
         const auto wave13dMarkerPath = configDir / kAlbwPostTuneMigrationMarker;
+        const auto wave14MarkerPath = configDir / kAlbwWave14EarlySubmitMigrationMarker;
         const bool needWave11 = !std::filesystem::exists(wave11MarkerPath, ec);
         if (ec) {
             return false;
@@ -1071,7 +1079,11 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
         if (ec) {
             return false;
         }
-        if (!needWave11 && !needWave13d) {
+        const bool needWave14 = !std::filesystem::exists(wave14MarkerPath, ec);
+        if (ec) {
+            return false;
+        }
+        if (!needWave11 && !needWave13d && !needWave14) {
             return false;
         }
         const auto writeMarker = [](const std::filesystem::path& path) {
@@ -1145,15 +1157,6 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
                 }
                 anyRewritten = true;
             }
-
-            const auto earlySubmitPath = configDir / "deko3d_early_submit";
-            if (readTrimmedFile(earlySubmitPath, trimmed) == 1 &&
-                (trimmed.empty() || trimmed == "64" || trimmed == "1")) {
-                if (!writeText(earlySubmitPath, kAlbwDefaultDeko3dEarlySubmit)) {
-                    return false;
-                }
-                anyRewritten = true;
-            }
             writeMarker(wave11MarkerPath);
         }
 
@@ -1205,6 +1208,18 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
             }
 
             writeMarker(wave13dMarkerPath);
+        }
+
+        if (needWave14) {
+            const auto earlySubmitPath = configDir / "deko3d_early_submit";
+            if (readTrimmedFile(earlySubmitPath, trimmed) == 1 &&
+                (trimmed.empty() || trimmed == "0" || trimmed == "1")) {
+                if (!writeText(earlySubmitPath, kAlbwDefaultDeko3dEarlySubmit)) {
+                    return false;
+                }
+                anyRewritten = true;
+            }
+            writeMarker(wave14MarkerPath);
         }
 
         return anyRewritten;
