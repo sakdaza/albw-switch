@@ -30,4 +30,11 @@ void PlanAlbwBootRomFsWarm(const StarboardCtr::TitleRomFsReader& reader,
                            std::vector<StarboardCtr::TitleRomFsWarmRange>& outRanges,
                            uint64_t* outSyncPrefixBytes);
 
+// Seeds captured ALBW PICA fragment register states into shadercache/ BEFORE
+// RunSwitchShaderPrecompileIfNeeded() scans the directory (preserves any
+// user-authored file without the managed banner and auto-upgrades older
+// managed revisions).
+[[nodiscard]] bool AlbwSeedExtraFragmentStatesInDir(const char* shaderCacheDir) noexcept;
+void AlbwSeedExtraFragmentStatesOnSwitch() noexcept;
+
 } // namespace StarboardTitle

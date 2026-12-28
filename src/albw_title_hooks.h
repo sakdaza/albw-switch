@@ -1361,6 +1361,10 @@ inline void RegisterTitleHooks() noexcept {
     (void)MigrateAlbwPostTuneConfig(std::filesystem::path(h.Identity.SwitchConfigDirNoSlash()));
 #endif
     StarboardCtr::SetTitleHooks(h);
+    // Seed captured ALBW PICA fragment states into shadercache/ BEFORE
+    // RunSwitchShaderPrecompileIfNeeded() scans the directory so recipe=9
+    // precompiles dialogue text combiner shaders ahead of time.
+    AlbwSeedExtraFragmentStatesOnSwitch();
 }
 
 } // namespace StarboardTitle

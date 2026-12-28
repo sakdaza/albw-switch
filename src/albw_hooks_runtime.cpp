@@ -1,6 +1,7 @@
 #include "albw_hooks_entry.h"
 
 #include "albw_boot_romfs.h"
+#include "albw_extra_fragment_states.h"
 #include "albw_runtime_hooks.h"
 #include "albw_text_patches.h"
 #include "albw_texture_cosmetics.h"
@@ -8,6 +9,9 @@
 
 #include <array>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <string_view>
 
 namespace StarboardTitle {
@@ -560,6 +564,58 @@ void PlanAlbwBootRomFsWarm(
         warmStats.FilesSkippedSyncResident,
         warmStats.FilesSkippedBudget,
         activeLang.c_str());
+}
+
+bool AlbwSeedExtraFragmentStatesInDir(const char* shaderCacheDir) noexcept {
+    if (shaderCacheDir == nullptr || shaderCacheDir[0] == '\0') {
+        return false;
+    }
+    try {
+        std::error_code dirEc;
+        const std::filesystem::path dirPath(shaderCacheDir);
+        std::filesystem::create_directories(dirPath, dirEc);
+        if (!std::filesystem::is_directory(dirPath, dirEc) || dirEc) {
+            return false;
+        }
+        const std::filesystem::path statesPath = dirPath / "extra_fragment_states.txt";
+        std::error_code fileEc;
+        if (std::filesystem::exists(statesPath, fileEc) && !fileEc) {
+            std::ifstream existing(statesPath, std::ios::in | std::ios::binary);
+            if (!existing.good()) {
+                return false;
+            }
+            std::string firstLine;
+            std::getline(existing, firstLine);
+            while (!firstLine.empty() && (firstLine.back() == '\r' || firstLine.back() == '\n')) {
+                firstLine.pop_back();
+            }
+            // Up to date with our current managed revision: no disk write needed.
+            if (firstLine == kAlbwExtraFragmentStatesBanner) {
+                return false;
+            }
+            // Preserve any user-authored custom extra_fragment_states.txt that does
+            // not carry our managed version banner.
+            if (firstLine.rfind(kAlbwExtraFragmentStatesManagedPrefix, 0U) != 0U) {
+                return false;
+            }
+        }
+        std::ofstream out(statesPath, std::ios::out | std::ios::binary | std::ios::trunc);
+        if (!out.good()) {
+            return false;
+        }
+        out.write(kAlbwExtraFragmentStatesText.data(),
+                  static_cast<std::streamsize>(kAlbwExtraFragmentStatesText.size()));
+        out.flush();
+        return out.good();
+    } catch (...) {
+        return false;
+    }
+}
+
+void AlbwSeedExtraFragmentStatesOnSwitch() noexcept {
+#if defined(__SWITCH__)
+    (void)AlbwSeedExtraFragmentStatesInDir("sdmc:/switch/albw/shadercache");
+#endif
 }
 
 } // namespace StarboardTitle

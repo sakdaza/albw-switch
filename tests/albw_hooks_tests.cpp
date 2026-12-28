@@ -1,4 +1,5 @@
 #include "albw_boot_romfs.h"
+#include "albw_extra_fragment_states.h"
 #include "albw_hooks_entry.h"
 #include "albw_overworld_lod.h"
 #include "albw_runtime_hooks.h"
@@ -13448,6 +13449,95 @@ int main() {
                     "Config directory missing files leaves seeding to SeedMissingConfigFiles and writes markers");
 
             std::filesystem::remove_all(baseTmp, ec);
+        }
+
+        // Wave 16B: Verify captured ALBW dialogue fragment state seeding.
+        {
+            size_t stateLines = 0U;
+            bool sawBanner = false;
+            bool sawDlg00 = false;
+            bool sawDlg01 = false;
+            for (const char ch : kAlbwExtraFragmentStatesText) {
+                Require(static_cast<unsigned char>(ch) < 0x80U,
+                        "kAlbwExtraFragmentStatesText must be pure 7-bit ASCII");
+            }
+            std::string_view rem = kAlbwExtraFragmentStatesText;
+            while (!rem.empty()) {
+                const size_t nl = rem.find('\n');
+                const std::string_view line =
+                    (nl == std::string_view::npos) ? rem : rem.substr(0U, nl);
+                rem = (nl == std::string_view::npos) ? std::string_view{} : rem.substr(nl + 1U);
+                if (line.empty()) {
+                    continue;
+                }
+                if (line.front() == '#') {
+                    if (line == kAlbwExtraFragmentStatesBanner) {
+                        sawBanner = true;
+                    }
+                    continue;
+                }
+                ++stateLines;
+                if (line.rfind("albw_dlg_00 ", 0U) == 0U) sawDlg00 = true;
+                if (line.rfind("albw_dlg_01 ", 0U) == 0U) sawDlg01 = true;
+                Require(line.find("080=11001") != std::string_view::npos &&
+                            line.find("0e0=300") != std::string_view::npos &&
+                            line.find("104=61") != std::string_view::npos &&
+                            line.find("depth_write=0") != std::string_view::npos &&
+                            line.find("weight=50000") != std::string_view::npos,
+                        "every seeded ALBW dialogue fragment state line must include 080, 0e0, 104, depth_write=0, and weight=50000");
+            }
+            Require(sawBanner && stateLines == 2U && sawDlg00 && sawDlg01,
+                    "kAlbwExtraFragmentStatesText must carry v1 banner and both captured ALBW dialogue fragment states");
+
+            Require(!AlbwSeedExtraFragmentStatesInDir(nullptr) &&
+                        !AlbwSeedExtraFragmentStatesInDir(""),
+                    "null or empty ALBW shadercache dir must be rejected safely");
+
+            const std::filesystem::path tmpDir =
+                std::filesystem::temp_directory_path() / "albw_extra_frag_seed_test";
+            std::error_code ec;
+            std::filesystem::remove_all(tmpDir, ec);
+            const std::filesystem::path seedFile = tmpDir / "extra_fragment_states.txt";
+            Require(AlbwSeedExtraFragmentStatesInDir(tmpDir.c_str()),
+                    "seeding into missing ALBW shadercache dir must create dir and write extra_fragment_states.txt");
+            Require(std::filesystem::exists(seedFile, ec) && !ec,
+                    "ALBW extra_fragment_states.txt must exist after first seed");
+            {
+                std::ifstream in(seedFile, std::ios::binary);
+                const std::string got((std::istreambuf_iterator<char>(in)),
+                                      std::istreambuf_iterator<char>());
+                Require(got == kAlbwExtraFragmentStatesText,
+                        "seeded ALBW file contents must match kAlbwExtraFragmentStatesText byte-for-byte");
+            }
+            Require(!AlbwSeedExtraFragmentStatesInDir(tmpDir.c_str()),
+                    "second seed call on up-to-date managed ALBW file must be an idempotent no-op");
+            {
+                std::ofstream oldManaged(seedFile, std::ios::binary | std::ios::trunc);
+                oldManaged << "# albw-extra-fragment-states v0\nold_entry 080=1 0c0=0\n";
+            }
+            Require(AlbwSeedExtraFragmentStatesInDir(tmpDir.c_str()),
+                    "older managed ALBW banner must upgrade cleanly to current v1 seed list");
+            {
+                std::ifstream in(seedFile, std::ios::binary);
+                const std::string got((std::istreambuf_iterator<char>(in)),
+                                      std::istreambuf_iterator<char>());
+                Require(got == kAlbwExtraFragmentStatesText,
+                        "upgraded managed ALBW file must match current v1 seed list byte-for-byte");
+            }
+            {
+                std::ofstream customUser(seedFile, std::ios::binary | std::ios::trunc);
+                customUser << "# user custom seed\nmy_custom 080=1 0c0=0\n";
+            }
+            Require(!AlbwSeedExtraFragmentStatesInDir(tmpDir.c_str()),
+                    "user-authored ALBW extra_fragment_states.txt without managed banner must be preserved");
+            {
+                std::ifstream in(seedFile, std::ios::binary);
+                const std::string got((std::istreambuf_iterator<char>(in)),
+                                      std::istreambuf_iterator<char>());
+                Require(got.find("my_custom 080=1 0c0=0") != std::string::npos,
+                        "preserved user ALBW extra_fragment_states.txt must remain intact");
+            }
+            std::filesystem::remove_all(tmpDir, ec);
         }
     }
 
