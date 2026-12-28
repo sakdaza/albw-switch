@@ -521,19 +521,29 @@ void TestSignaturesAndRegionDetection() {
                 "retry after early-boot code mapping must match EU and patch frustum hook");
     }
 
-    // Verify RegisterTitleHooks wires DefaultConfigFiles (post_tune, post_ao,
-    // deko3d_early_submit) and seeds missing config files without overwriting
+    // Verify RegisterTitleHooks wires Wave 13D ScaleForce flags, DefaultPostAoOff,
+    // and DefaultConfigFiles, and seeds missing config files without overwriting
     // existing user overrides.
     {
         RegisterTitleHooks();
-        const auto& defaults = StarboardCtr::GetTitleHooks().DefaultConfigFiles;
+        const auto& hooks = StarboardCtr::GetTitleHooks();
+        Require(hooks.GpuScaleForceWorldTextures &&
+                    hooks.GpuScaleForceLargeUnreplaced2d &&
+                    hooks.DefaultPostAoOff,
+                "RegisterTitleHooks must enable GPU ScaleForce world + large 2D upscaling and DefaultPostAoOff");
+        const auto& defaults = hooks.DefaultConfigFiles;
         constexpr std::string_view kExpectedPostTune =
-            "look=neutral vib=0.12 cas=0.10 casfar=0.0 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
-        Require(defaults.size() == 3U &&
-                    defaults[0].Filename == "post_tune" && defaults[0].Contents == kExpectedPostTune &&
-                    defaults[1].Filename == "post_ao" && defaults[1].Contents == "0\n" &&
-                    defaults[2].Filename == "deko3d_early_submit" && defaults[2].Contents == "0\n",
-                "RegisterTitleHooks must wire Wave 11 post_tune (cas=0.10 casfar=0.0), post_ao=0, and deko3d_early_submit=0 into DefaultConfigFiles");
+            "look=neutral vib=0.10 cas=0.16 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n";
+        Require(defaults.size() == 8U &&
+                    defaults[0].Filename == "deko3d_aniso" && defaults[0].Contents == "8\n" &&
+                    defaults[1].Filename == "deko3d_early_submit" && defaults[1].Contents == "0\n" &&
+                    defaults[2].Filename == "dynamic_resolution" && defaults[2].Contents == "2.5\n" &&
+                    defaults[3].Filename == "fxaa" && defaults[3].Contents == "2\n" &&
+                    defaults[4].Filename == "post_ao" && defaults[4].Contents == "0\n" &&
+                    defaults[5].Filename == "post_bloom" && defaults[5].Contents == "1\n" &&
+                    defaults[6].Filename == "post_grade" && defaults[6].Contents == "1\n" &&
+                    defaults[7].Filename == "post_tune" && defaults[7].Contents == kExpectedPostTune,
+                "RegisterTitleHooks must wire Wave 13D defaults (aniso=8, early_submit=0, drs=2.5, fxaa=2 SMAA, post_ao=0, post_bloom=1, post_grade=1, post_tune)");
 
         const auto tmpDir = std::filesystem::temp_directory_path() / "albw_hooks_default_cfg_test";
         std::error_code ec;
@@ -542,15 +552,22 @@ void TestSignaturesAndRegionDetection() {
         Require(!ec, "temporary config directory created");
 
         const auto firstSeed = StarboardCtr::SeedMissingConfigFiles(tmpDir, defaults);
-        Require(firstSeed.Written == 3U && firstSeed.SkippedExisting == 0U &&
+        Require(firstSeed.Written == 8U && firstSeed.SkippedExisting == 0U &&
                     firstSeed.Failed == 0U && firstSeed.SkippedInvalid == 0U,
-                "first boot seeds missing config/post_tune, post_ao, and deko3d_early_submit");
+                "first boot seeds all 8 missing Wave 13D default config files");
         {
             std::ifstream in(tmpDir / "post_tune", std::ios::binary);
             std::string seeded((std::istreambuf_iterator<char>(in)),
                                std::istreambuf_iterator<char>());
             Require(seeded == kExpectedPostTune,
-                    "seeded config/post_tune matches exact Wave 11 ALBW calibration");
+                    "seeded config/post_tune matches exact Wave 13D ALBW calibration");
+        }
+        {
+            std::ifstream in(tmpDir / "fxaa", std::ios::binary);
+            std::string seeded((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+            Require(seeded == "2\n",
+                    "seeded config/fxaa defaults to SMAA 1x (2)");
         }
 
         // Existing user override must never be overwritten.
@@ -560,7 +577,7 @@ void TestSignaturesAndRegionDetection() {
             out.write(kUserOverride.data(), static_cast<std::streamsize>(kUserOverride.size()));
         }
         const auto secondSeed = StarboardCtr::SeedMissingConfigFiles(tmpDir, defaults);
-        Require(secondSeed.Written == 0U && secondSeed.SkippedExisting == 3U &&
+        Require(secondSeed.Written == 0U && secondSeed.SkippedExisting == 8U &&
                     secondSeed.Failed == 0U,
                 "existing config overrides are skipped");
         {
@@ -3897,8 +3914,9 @@ void TestAlbwTitleProfileUiPolish() {
     Require(p.DialogTransform.Enabled && p.DialogTransform.ApplyToTopDialog &&
                 p.DialogTransform.SrcLeft <= -30.0F && p.DialogTransform.SrcRight >= 430.0F &&
                 p.DialogTransform.SrcBottom >= 260.0F && p.DialogTransform.TopSrcTop <= -30.0F &&
-                p.DialogTransform.SrcTop <= 84.0F && ApproxEqual(p.DialogTransform.Scale, 0.66F),
-            "Dialogue transform must cover translucent outer-glow wings at 0.80x");
+                p.DialogTransform.SrcTop <= 84.0F &&
+                ApproxEqual(p.DialogTransform.Scale, 2.0F / 3.0F),
+            "Dialogue transform must cover translucent outer-glow wings at exact 2/3x integer pixel scale");
     Require(p.UpperHudRegionCount >= 6U,
             "ALBW profile must declare Energy, Hearts, A-prompt, and Rupee-suppress upper regions");
     // Dungeon key suppressor (index 2) must precede hearts and cover keys
@@ -3945,18 +3963,19 @@ void TestAlbwTitleProfileUiPolish() {
                 "Stamina/Hearts regions must relocate on first fade-in frame while guarded by SuppressDuringWideOverlay");
     }
     // Bottom-right [A] action prompt (index 5) must require lower HUD presence,
-    // carry grace frames, and slide margin so it stays locked through dialogue exit.
+    // carry grace frames, slide margin, and exact 2/3x integer scale.
     Require(p.UpperHudRegions[5].RequireLowerHudPresent &&
                 p.UpperHudRegions[5].LowerHudGraceFrames >= 3U &&
-                p.UpperHudRegions[5].OffscreenSlideMargin >= 48.0F,
-            "Bottom-right A-prompt region must stay anchored through dialogue exit");
+                p.UpperHudRegions[5].OffscreenSlideMargin >= 48.0F &&
+                ApproxEqual(p.UpperHudRegions[5].Scale, 2.0F / 3.0F),
+            "Bottom-right A-prompt region must stay anchored through dialogue exit at exact 2/3x scale");
     // Currency probes (3) + Energy Gauge tutorial arrow probe (1) + 2-row hearts
-    // probe (1, active once starboard-ctr raises kMaxUpperDrawProbes >= 5) +
-    // multi-currency upper regions (indices 6..10) + off-bottom catch (indices 11, 12) +
-    // dungeon floor banner (index 13).
+    // probe (1) + standalone Monster Part probe (1) + multi-currency upper regions
+    // (indices 6..10) + off-bottom catch (indices 11, 12) + dungeon floor banner
+    // (index 13) + standalone top-right Monster Part pickup regions (indices 14, 15).
     constexpr uint8_t kExpectedUpperDrawProbes =
-        (Sm3dlNativeGame::CtrTitleProfile::kMaxUpperDrawProbes >= 5U) ? 5U : 4U;
-    Require(p.UpperDrawProbeCount == kExpectedUpperDrawProbes && p.UpperHudRegionCount == 14U &&
+        (Sm3dlNativeGame::CtrTitleProfile::kMaxUpperDrawProbes >= 6U) ? 6U : 5U;
+    Require(p.UpperDrawProbeCount == kExpectedUpperDrawProbes && p.UpperHudRegionCount == 16U &&
                 p.UpperHudRegions[0].ExcludeUpperProbeMask == 8U &&
                 p.UpperHudRegions[1].ExcludeUpperProbeMask == 8U &&
                 p.UpperHudRegions[6].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
@@ -3983,8 +4002,36 @@ void TestAlbwTitleProfileUiPolish() {
                 p.UpperHudRegions[13].SrcLeft <= 0.0F && p.UpperHudRegions[13].SrcTop <= -4.0F &&
                 p.UpperHudRegions[13].SrcRight >= 108.0F && p.UpperHudRegions[13].SrcBottom >= 64.0F &&
                 p.UpperHudRegions[13].MaxDrawWidth >= 96.0F && p.UpperHudRegions[13].MaxDrawHeight >= 64.0F &&
-                p.UpperHudRegions[13].MinDrawWidth <= 4.0F && p.UpperHudRegions[13].MinDrawHeight <= 4.0F,
-            "Currency/tutorial/2-row probes, regions, off-bottom catch, and full animated floor banner must be configured");
+                p.UpperHudRegions[13].MinDrawWidth <= 4.0F && p.UpperHudRegions[13].MinDrawHeight <= 4.0F &&
+                p.UpperHudRegions[14].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
+                ApproxEqual(p.UpperHudRegions[14].SrcLeft, 310.0F) &&
+                ApproxEqual(p.UpperHudRegions[14].SrcRight, 404.0F) &&
+                ApproxEqual(p.UpperHudRegions[14].TargetX, 384.0F) &&
+                ApproxEqual(p.UpperHudRegions[14].TargetY, 63.0F) &&
+                p.UpperHudRegions[14].RequireLowerHudPresent &&
+                p.UpperHudRegions[14].RequiresLowerHudComposed &&
+                p.UpperHudRegions[14].LowerHudGraceFrames == 2U &&
+                p.UpperHudRegions[14].RequireUpperProbeMask == 32U &&
+                p.UpperHudRegions[14].ExcludeUpperProbeMask == 1U &&
+                p.UpperHudRegions[15].Action == Sm3dlNativeGame::UpperHudAction::Relocate &&
+                ApproxEqual(p.UpperHudRegions[15].TargetX, 384.0F) &&
+                ApproxEqual(p.UpperHudRegions[15].TargetY, 9.0F) &&
+                !p.UpperHudRegions[15].RequireLowerHudPresent &&
+                p.UpperHudRegions[15].RequireUpperProbeMask == 32U &&
+                p.UpperHudRegions[15].ExcludeUpperProbeMask == 1U,
+            "Currency/tutorial/2-row/standalone-monster probes, regions, off-bottom catch, and floor banner must be configured");
+    if constexpr (Sm3dlNativeGame::CtrTitleProfile::kMaxUpperDrawProbes >= 6U) {
+        const auto& standaloneMonsterProbe = p.UpperDrawProbes[5];
+        Require(standaloneMonsterProbe.RequiredTextureWidth == 64U &&
+                    standaloneMonsterProbe.RequiredTextureHeight == 32U &&
+                    ApproxEqual(standaloneMonsterProbe.SrcLeft, 310.0F) &&
+                    ApproxEqual(standaloneMonsterProbe.SrcRight, 404.0F) &&
+                    standaloneMonsterProbe.MinDrawWidth <= 64.0F &&
+                    standaloneMonsterProbe.MaxDrawWidth >= 64.0F &&
+                    standaloneMonsterProbe.MinDrawHeight <= 32.0F &&
+                    standaloneMonsterProbe.MaxDrawHeight >= 32.0F,
+                "Probe 5 must detect standalone top-right 64x32 Monster Part frames in x=[310..404]");
+    }
     if constexpr (Sm3dlNativeGame::CtrTitleProfile::kMaxUpperDrawProbes >= 5U) {
         const auto& twoRowProbe = p.UpperDrawProbes[4];
         Require(twoRowProbe.RequiredTextureWidth == 16U &&
@@ -4114,6 +4161,33 @@ void TestAlbwTitleProfileUiPolish() {
                     yRow2 > yRow1 && yHalo1Top > 2.5F &&
                     std::fabs(0.5F * (yHalo1Top + yHalo1Bot) - yRow1Mid) < 0.05F,
                 "2-row hearts place Row 1 at y=9, Row 2 directly beneath at 10.34px pitch, and center active halo pixel-exact");
+
+        // 4. Standalone top-right Monster Part pickup (Gm_RupeeT.bflyt N_KimoB_00
+        //    at N_KimoPos1_00): P_FrameKimoB_00 (64x32 at [337..401, -1..31]),
+        //    P_KimoB_00/01 (18x18 64x64 tex at [342..361, 3..23]), and digits
+        //    ([362..401, 2..22]) all route cleanly to Rule 15 (index 14) under
+        //    Rupees at (384, 63), while Potion Shop Monster Parts (x <= 310)
+        //    still route to Rule 7 (index 6) and Rupees (Probe 0) never match.
+        const auto& p5 = p.UpperDrawProbes[5];
+        const auto matchesP5 = [&](float l, float t, float r, float b, uint16_t tw, uint16_t th) {
+            const float w = r - l;
+            const float h = b - t;
+            return tw == p5.RequiredTextureWidth && th == p5.RequiredTextureHeight &&
+                   l >= p5.SrcLeft - kTol && r <= p5.SrcRight + kTol &&
+                   t >= p5.SrcTop - kTol && b <= p5.SrcBottom + kTol &&
+                   w >= p5.MinDrawWidth && w <= p5.MaxDrawWidth &&
+                   h >= p5.MinDrawHeight && h <= p5.MaxDrawHeight;
+        };
+        Require(matchesP5(337.0F, -1.0F, 401.0F, 31.0F, 64U, 32U) &&
+                    !matchesP5(273.0F, -1.0F, 401.0F, 31.0F, 128U, 32U) &&
+                    !matchesP5(216.0F, -1.0F, 280.0F, 31.0F, 64U, 32U),
+                "Probe 5 matches standalone top-right 64x32 Monster Part frame and rejects Rupee 128x32 and Potion Shop x<=310 frames");
+        Require(matchRegion(337.0F, -1.0F, 401.0F, 31.0F, 64U, 32U, 32U) == 14 &&
+                    matchRegion(342.0F, 3.0F, 360.0F, 21.0F, 64U, 64U, 32U) == 14 &&
+                    matchRegion(362.0F, 2.2F, 401.0F, 21.8F, 32U, 256U, 32U) == 14 &&
+                    matchRegion(216.0F, -1.0F, 280.0F, 31.0F, 64U, 32U, 2U) == 6 &&
+                    matchRegion(337.0F, -1.0F, 401.0F, 31.0F, 64U, 32U, 33U) == 7,
+                "Standalone Monster Part frame/icon/digits route to index 14 under Rupees without interfering with Potion Shop or Rupees");
     }
     Require(p.PopupTransform.Enabled && p.PopupTransform.ProbeTextureWidth == 64U &&
                 p.PopupTransform.ProbeTextureHeight == 32U && p.PopupTransform.ProbeMinVertexCount == 12U &&
@@ -4126,14 +4200,15 @@ void TestAlbwTitleProfileUiPolish() {
                 !p.LowerHudRegions[1].CountsForHudPresence && p.LowerHudRegions[1].RequireHudPresence &&
                 !p.LowerHudRegions[2].CountsForHudPresence && p.LowerHudRegions[2].RequireHudPresence &&
                 p.LowerHudRequiresUpper3dScene &&
+                p.LowerHudMissingGraceFrames == 2U &&
                 p.DialogTransform.SrcTop >= 54.0F &&
                 p.DialogTransform.TopSrcBottom >= 132.0F &&
                 p.DialogTransform.ChoiceSrcLeft >= 180.0F &&
                 p.DialogTransform.ChoiceSrcTop <= 28.0F &&
                 p.DialogTransform.ChoiceSrcBottom >= 192.0F &&
                 p.DialogTransform.ChoiceMaxDrawHeight > 0.0F &&
-                p.UpperDimModalScale >= 0.64F && p.UpperDimModalScale < 0.85F,
-            "Lower HUD Rupees-first ordering, 3D scene gate, top/choice dialogue bands, and dim modal scale must be configured");
+                ApproxEqual(p.UpperDimModalScale, 2.0F / 3.0F),
+            "Lower HUD Rupees-first ordering, 3D scene gate, 2-frame missing grace, top/choice dialogue bands, and 2/3x dim modal scale must be configured");
     // Subtitle strip rules (512x1024 for EUR/USA/TWN and 1024x1024 for JPN/KOR)
     // must precede AutoModal, require no upper overlay, stay dialogue-sized
     // (0.62x) with no flashing dark backdrop, and cover full width.
@@ -13184,28 +13259,47 @@ int main() {
             RegisterTitleHooks();
             const StarboardCtr::TitleHooks& th = StarboardCtr::GetTitleHooks();
             bool foundPostTune = false;
-            bool hasEdgeAa = false;
-            bool hasCalmCas = false;
+            bool hasNoEdgeAa = false;
+            bool hasWave13dCas = false;
             bool hasCasFarZero = false;
+            bool hasBloomTune = false;
             bool hasPostAoZero = false;
+            bool hasPostBloomOne = false;
+            bool hasPostGradeOne = false;
+            bool hasFxaaSmaa = false;
+            bool hasAniso8 = false;
+            bool hasDrs25 = false;
             bool hasEarlySubmitZero = false;
             for (const auto& cf : th.DefaultConfigFiles) {
                 if (cf.Filename == "post_tune") {
                     foundPostTune = true;
-                    hasEdgeAa = (cf.Contents.find("edgeaa=0.85") != std::string_view::npos);
-                    hasCalmCas = (cf.Contents.find("cas=0.10") != std::string_view::npos);
+                    hasNoEdgeAa = (cf.Contents.find("edgeaa=") == std::string_view::npos);
+                    hasWave13dCas = (cf.Contents.find("cas=0.16") != std::string_view::npos);
                     hasCasFarZero = (cf.Contents.find("casfar=0.0") != std::string_view::npos);
+                    hasBloomTune = (cf.Contents.find("bloom=0.10 bloomth=0.80 gi=0.16") != std::string_view::npos);
                 } else if (cf.Filename == "post_ao") {
                     hasPostAoZero = (cf.Contents == "0\n");
+                } else if (cf.Filename == "post_bloom") {
+                    hasPostBloomOne = (cf.Contents == "1\n");
+                } else if (cf.Filename == "post_grade") {
+                    hasPostGradeOne = (cf.Contents == "1\n");
+                } else if (cf.Filename == "fxaa") {
+                    hasFxaaSmaa = (cf.Contents == "2\n");
+                } else if (cf.Filename == "deko3d_aniso") {
+                    hasAniso8 = (cf.Contents == "8\n");
+                } else if (cf.Filename == "dynamic_resolution") {
+                    hasDrs25 = (cf.Contents == "2.5\n");
                 } else if (cf.Filename == "deko3d_early_submit") {
                     hasEarlySubmitZero = (cf.Contents == "0\n");
                 }
             }
-            Require(foundPostTune && hasEdgeAa && hasCalmCas && hasCasFarZero &&
-                        hasPostAoZero && hasEarlySubmitZero,
-                    "ALBW Wave 11 default configs include cas=0.10 casfar=0.0 edgeaa=0.85, post_ao=0, and deko3d_early_submit=0");
-            Require(kAlbwPostTuneMigrationMarker == ".albw_v3_wave11_tune",
-                    "Wave 11 migration marker is .albw_v3_wave11_tune");
+            Require(foundPostTune && hasNoEdgeAa && hasWave13dCas && hasCasFarZero && hasBloomTune &&
+                        hasPostAoZero && hasPostBloomOne && hasPostGradeOne &&
+                        hasFxaaSmaa && hasAniso8 && hasDrs25 && hasEarlySubmitZero,
+                    "ALBW Wave 13D default configs include SMAA 1x (fxaa=2), 8x AF, DRS 2.5, CBC post_ao=0, post_bloom=1, and crisp post_tune");
+            Require(kAlbwWave11MigrationMarker == ".albw_v3_wave11_tune" &&
+                        kAlbwPostTuneMigrationMarker == ".albw_v4_wave13d_tune",
+                    "Wave 11 and Wave 13D migration markers are distinct");
 
             const auto readAll = [](const std::filesystem::path& p) {
                 std::ifstream in(p, std::ios::binary);
@@ -13225,31 +13319,54 @@ int main() {
             Require(!MigrateAlbwPostTuneConfig(baseTmp / "missing"),
                     "MigrateAlbwPostTuneConfig is a no-op when config dir does not exist");
 
-            // (b) Untouched v1 cas=0.6 + post_ao=1 + deko3d_early_submit=64 migrates once + marker.
+            // (b) Untouched v1 cas=0.6 + fxaa=1 + aniso=4 + post_ao=1 + early_submit=64 migrates once + writes both markers.
             const auto dirNewLegacy = baseTmp / "legacy_edgeaa";
             std::filesystem::create_directories(dirNewLegacy, ec);
             writeAll(dirNewLegacy / "post_tune",
                      "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n");
+            writeAll(dirNewLegacy / "fxaa", "1\n");
+            writeAll(dirNewLegacy / "deko3d_aniso", "4\n");
             writeAll(dirNewLegacy / "post_ao", "1\n");
             writeAll(dirNewLegacy / "deko3d_early_submit", "64\n");
             Require(MigrateAlbwPostTuneConfig(dirNewLegacy),
-                    "Legacy untouched v1 cas=0.6 + post_ao=1 + early_submit=64 migrates to Wave 11");
+                    "Legacy untouched v1 configs migrate to Wave 13D");
             Require(readAll(dirNewLegacy / "post_tune") == kAlbwDefaultPostTune &&
+                        readAll(dirNewLegacy / "fxaa") == kAlbwDefaultFxaa &&
+                        readAll(dirNewLegacy / "deko3d_aniso") == kAlbwDefaultDeko3dAniso &&
                         readAll(dirNewLegacy / "post_ao") == kAlbwDefaultPostAo &&
                         readAll(dirNewLegacy / "deko3d_early_submit") == kAlbwDefaultDeko3dEarlySubmit &&
+                        std::filesystem::exists(dirNewLegacy / kAlbwWave11MigrationMarker, ec) &&
                         std::filesystem::exists(dirNewLegacy / kAlbwPostTuneMigrationMarker, ec),
-                    "Migrated v1 configs match Wave 11 defaults and write .albw_v3_wave11_tune marker");
-            // Subsequent user edits back to cas=0.6 or post_ao=1 must NEVER be overwritten once marker exists.
+                    "Migrated v1 configs match Wave 13D defaults and write both markers");
+            // Subsequent user edits back to fxaa=1, cas=0.6, or post_ao=1 must NEVER be overwritten once markers exist.
             writeAll(dirNewLegacy / "post_tune",
                      "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n");
+            writeAll(dirNewLegacy / "fxaa", "1\n");
             writeAll(dirNewLegacy / "post_ao", "1\n");
             Require(!MigrateAlbwPostTuneConfig(dirNewLegacy),
-                    "Presence of .albw_v3_wave11_tune prevents re-migrating after user re-enables AO or edits post_tune");
+                    "Presence of markers prevents re-migrating after user edits post_tune, fxaa, or post_ao");
             Require(readAll(dirNewLegacy / "post_tune").find("cas=0.6") != std::string::npos &&
+                        readAll(dirNewLegacy / "fxaa") == "1\n" &&
                         readAll(dirNewLegacy / "post_ao") == "1\n",
-                    "Post-marker user edits to post_tune and post_ao are preserved");
+                    "Post-marker user edits to post_tune, fxaa, and post_ao are preserved");
 
-            // (c) Untouched v2 cas=0.22 (with old .albw_v2_cas_tune marker) and v1 pre-edgeaa migrate cleanly.
+            // (c) Wave 11 install (.albw_v3_wave11_tune present) upgrades untouched Wave 11 post_tune + fxaa=1
+            //     while strictly preserving a post-Wave-11 user choice to re-enable post_ao=1.
+            const auto dirWave11 = baseTmp / "legacy_wave11";
+            std::filesystem::create_directories(dirWave11, ec);
+            writeAll(dirWave11 / kAlbwWave11MigrationMarker, "1\n");
+            writeAll(dirWave11 / "post_tune",
+                     "look=neutral vib=0.12 cas=0.10 casfar=0.0 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n");
+            writeAll(dirWave11 / "fxaa", "1\n");
+            writeAll(dirWave11 / "post_ao", "1\n");
+            Require(MigrateAlbwPostTuneConfig(dirWave11) &&
+                        readAll(dirWave11 / "post_tune") == kAlbwDefaultPostTune &&
+                        readAll(dirWave11 / "fxaa") == kAlbwDefaultFxaa &&
+                        readAll(dirWave11 / "post_ao") == "1\n" &&
+                        std::filesystem::exists(dirWave11 / kAlbwPostTuneMigrationMarker, ec),
+                    "Wave 11 install upgrades untouched post_tune and fxaa=1 to Wave 13D while preserving user post_ao=1");
+
+            // (d) Untouched v2 cas=0.22 and v1 pre-edgeaa migrate cleanly.
             const auto dirV2Legacy = baseTmp / "legacy_v2";
             std::filesystem::create_directories(dirV2Legacy, ec);
             writeAll(dirV2Legacy / ".albw_v2_cas_tune", "1\n");
@@ -13258,7 +13375,7 @@ int main() {
             Require(MigrateAlbwPostTuneConfig(dirV2Legacy) &&
                         readAll(dirV2Legacy / "post_tune") == kAlbwDefaultPostTune &&
                         std::filesystem::exists(dirV2Legacy / kAlbwPostTuneMigrationMarker, ec),
-                    "Untouched v2 cas=0.22 post_tune migrates cleanly to cas=0.10 casfar=0.0");
+                    "Untouched v2 cas=0.22 post_tune migrates cleanly to Wave 13D");
 
             const auto dirOldLegacy = baseTmp / "legacy_pre_edgeaa";
             std::filesystem::create_directories(dirOldLegacy, ec);
@@ -13266,30 +13383,43 @@ int main() {
                      "look=neutral vib=0.12 cas=0.6 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0");
             Require(MigrateAlbwPostTuneConfig(dirOldLegacy) &&
                         readAll(dirOldLegacy / "post_tune") == kAlbwDefaultPostTune,
-                    "Legacy untouched pre-edgeaa cas=0.6 post_tune migrates cleanly to cas=0.10 casfar=0.0");
+                    "Legacy untouched pre-edgeaa cas=0.6 post_tune migrates cleanly to Wave 13D");
 
-            // (d) Custom user edits are strictly preserved byte-for-byte + marker created.
+            // (e) Custom user edits (including fxaa=0, explicit MSAA, custom post_tune/early_submit) are preserved.
             const auto dirCustom = baseTmp / "custom";
             std::filesystem::create_directories(dirCustom, ec);
             constexpr std::string_view kCustomTune =
                 "look=neutral vib=0.25 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
             writeAll(dirCustom / "post_tune", kCustomTune);
+            writeAll(dirCustom / "fxaa", "0\n");
             writeAll(dirCustom / "deko3d_early_submit", "32\n");
             Require(!MigrateAlbwPostTuneConfig(dirCustom) &&
                         readAll(dirCustom / "post_tune") == kCustomTune &&
+                        readAll(dirCustom / "fxaa") == "0\n" &&
                         readAll(dirCustom / "deko3d_early_submit") == "32\n" &&
                         std::filesystem::exists(dirCustom / kAlbwPostTuneMigrationMarker, ec),
-                    "Custom user post_tune and deko3d_early_submit are strictly preserved byte-for-byte and marked done");
+                    "Custom user post_tune, fxaa=0, and deko3d_early_submit are strictly preserved byte-for-byte");
 
-            // (e) Config directory without config files writes marker without creating files (SeedMissingConfigFiles seeds them).
+            const auto dirMsaaCustom = baseTmp / "custom_msaa";
+            std::filesystem::create_directories(dirMsaaCustom, ec);
+            writeAll(dirMsaaCustom / "fxaa", "1\n");
+            writeAll(dirMsaaCustom / "deko3d_msaa", "2\n");
+            Require(!MigrateAlbwPostTuneConfig(dirMsaaCustom) &&
+                        readAll(dirMsaaCustom / "fxaa") == "1\n" &&
+                        readAll(dirMsaaCustom / "deko3d_msaa") == "2\n",
+                    "Explicit deko3d_msaa=2 skips fxaa migration");
+
+            // (f) Config directory without config files writes markers without creating files (SeedMissingConfigFiles seeds them).
             const auto dirEmpty = baseTmp / "empty";
             std::filesystem::create_directories(dirEmpty, ec);
             Require(!MigrateAlbwPostTuneConfig(dirEmpty) &&
                         !std::filesystem::exists(dirEmpty / "post_tune", ec) &&
+                        !std::filesystem::exists(dirEmpty / "fxaa", ec) &&
                         !std::filesystem::exists(dirEmpty / "post_ao", ec) &&
                         !std::filesystem::exists(dirEmpty / "deko3d_early_submit", ec) &&
+                        std::filesystem::exists(dirEmpty / kAlbwWave11MigrationMarker, ec) &&
                         std::filesystem::exists(dirEmpty / kAlbwPostTuneMigrationMarker, ec),
-                    "Config directory missing files leaves seeding to SeedMissingConfigFiles and writes marker");
+                    "Config directory missing files leaves seeding to SeedMissingConfigFiles and writes markers");
 
             std::filesystem::remove_all(baseTmp, ec);
         }

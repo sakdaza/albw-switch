@@ -190,7 +190,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     p.DialogTransform.AnchorY = 236.0F;
     p.DialogTransform.TargetX = 200.0F;
     p.DialogTransform.TargetY = 228.0F;
-    p.DialogTransform.Scale = 0.66F;
+    // Exact 2/3x dialogue scale maps 1 native 3DS pixel to 2.0 integer pixels
+    // at 720p (3x) and 3.0 integer pixels at 1080p (4.5x) for crisp text.
+    p.DialogTransform.Scale = 2.0F / 3.0F;
     p.DialogTransform.ApplyToTopDialog = true;
     p.DialogTransform.TopSrcTop = -64.0F;
     p.DialogTransform.TopSrcBottom = 136.0F;
@@ -199,7 +201,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // Gm_DungeonNameT.bflyt W_FloorNum_02 starts at ~182x41 during its 0.8x ->
     // 1.0x scale-in (164.8x51.2 base, ~227x51.2 for "House of Gales"), below
     // the default 220x42 threshold. Catch frame 0 of scale-in so stage banners
-    // never flash oversized for 4 frames before snapping to 0.66x.
+    // never flash oversized for 4 frames before snapping to 2/3x.
     p.DialogTransform.TopDialogMinWidth = 128.0F;
     p.DialogTransform.TopDialogMinHeight = 36.0F;
     // Extend only the narrow right-side choice-pill band up to y=24 so 4-choice
@@ -211,8 +213,8 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     p.DialogTransform.ChoiceSrcBottom = 196.0F;
     p.DialogTransform.ChoiceMaxDrawHeight = 44.0F;
     // Compactly centre upper-screen confirmation modals (e.g. Return to Title
-    // save-loss prompt) at the same scale as dialogue boxes.
-    p.UpperDimModalScale = 0.66F;
+    // save-loss prompt) at the same integer-friendly 2/3x scale as dialogue boxes.
+    p.UpperDimModalScale = 2.0F / 3.0F;
 
     // Extract ALBW's upper-screen Item & Gear Description Card ([34.3..375.6,
     // 1.2..179.9]) cleanly onto the right half of the 16:9 screen beside the
@@ -293,6 +295,16 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         // Probe 4 (bit 4 = 16): Row-1 hearts in 2-row mode (11..20 hearts).
         // Requires CtrTitleProfile::kMaxUpperDrawProbes >= 5U in starboard-ctr.
         p.AddUpperDrawProbe(MakeAlbwTwoRowHeartsProbe());
+
+        // Probe 5 (bit 5 = 32): standalone top-right P_FrameKimo* (stored 64x32,
+        // drawn [337..401, -1..31]) during overworld/dungeon Monster Part pickups.
+        CtrTitleProfile::UpperDrawProbe standaloneMonsterProbe{};
+        standaloneMonsterProbe.SrcLeft = 310.0F; standaloneMonsterProbe.SrcTop = -64.0F;
+        standaloneMonsterProbe.SrcRight = 404.0F; standaloneMonsterProbe.SrcBottom = 40.0F;
+        standaloneMonsterProbe.MinDrawWidth = 54.0F; standaloneMonsterProbe.MaxDrawWidth = 72.0F;
+        standaloneMonsterProbe.MinDrawHeight = 24.0F; standaloneMonsterProbe.MaxDrawHeight = 40.0F;
+        standaloneMonsterProbe.RequiredTextureWidth = 64U; standaloneMonsterProbe.RequiredTextureHeight = 32U;
+        p.AddUpperDrawProbe(standaloneMonsterProbe);
     }
 
     // Upper-screen HUD relocation into the true 16:9 top-left 3.75% safe area
@@ -405,7 +417,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.SrcLeft = 324.0F; r.SrcTop = 180.0F; r.SrcRight = 398.0F; r.SrcBottom = 305.0F;
         r.MaxDrawWidth = 74.0F; r.MaxDrawHeight = 64.0F;
         r.AnchorX = 387.0F; r.AnchorY = 233.0F; r.TargetX = 388.0F; r.TargetY = 231.0F;
-        r.Scale = 0.66F; r.WideSide = 1.0F;
+        r.Scale = 2.0F / 3.0F; r.WideSide = 1.0F;
         r.OffscreenSlideMargin = 64.0F;
         r.LowerHudGraceFrames = 4U;
         r.SuppressDuringWideOverlay = true;
@@ -527,6 +539,39 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
         r.DialogReaction = HudDialogReaction::HideOnTopDialog;
         p.AddUpperHudRegion(r);
     }
+    // 15. Relocate standalone top-right Monster Part pickups (P_FrameKimo*
+    //     64x32 + icon + count digits in x=[310..404]) cleanly underneath
+    //     Rupees at (384, 63) when the lower HUD is on screen so pickups
+    //     never overlap Y/X or trip YieldToUpperUi.
+    {
+        CtrTitleProfile::UpperHudRegion r{};
+        r.SrcLeft = 310.0F; r.SrcTop = -64.0F; r.SrcRight = 404.0F; r.SrcBottom = 38.0F;
+        r.MaxDrawWidth = 96.0F; r.MaxDrawHeight = 104.0F;
+        r.AnchorX = 400.0F; r.AnchorY = 2.0F; r.TargetX = 384.0F; r.TargetY = 63.0F;
+        r.Scale = 0.65F; r.WideSide = 1.0F;
+        r.OffscreenSlideMargin = 64.0F;
+        r.RequiresLowerHudComposed = true;
+        r.RequireLowerHudPresent = true;
+        r.LowerHudGraceFrames = 2U;
+        r.RequireUpperProbeMask = 32U;
+        r.ExcludeUpperProbeMask = 1U;
+        r.SuppressDuringWideOverlay = false;
+        p.AddUpperHudRegion(r);
+    }
+    // 16. Relocate standalone top-right Monster Part pickups to top-right
+    //     (384, 9) when the lower HUD is hidden.
+    {
+        CtrTitleProfile::UpperHudRegion r{};
+        r.SrcLeft = 310.0F; r.SrcTop = -64.0F; r.SrcRight = 404.0F; r.SrcBottom = 38.0F;
+        r.MaxDrawWidth = 96.0F; r.MaxDrawHeight = 104.0F;
+        r.AnchorX = 400.0F; r.AnchorY = 2.0F; r.TargetX = 384.0F; r.TargetY = 9.0F;
+        r.Scale = 0.65F; r.WideSide = 1.0F;
+        r.OffscreenSlideMargin = 64.0F;
+        r.RequireUpperProbeMask = 32U;
+        r.ExcludeUpperProbeMask = 1U;
+        r.SuppressDuringWideOverlay = false;
+        p.AddUpperHudRegion(r);
+    }
 
     // Native single-screen HUD extraction (Link's Awakening Switch style):
     // compact [Y] [X] assignable item circles snugly side-by-side at top-right
@@ -535,6 +580,9 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // at (384, 40.5) - or flush top-right (384, 9.0) before items are unlocked.
     p.LowerHudMinLowerDraws = 4U;
     p.LowerHudRequiresUpper3dScene = true;
+    // Match kAlbwMinimapHudMissingFrames tolerance so a single skipped lower
+    // pass during overworld quadrant seam crossings never drops Y/X/Rupees.
+    p.LowerHudMissingGraceFrames = 2U;
     // Region 0: Rupees (N_Rupee_00: [250..326, 0..35.5]) placed FIRST so its 1px
     // drop shadow can never be matched by the adjacent X-item slot region below it.
     // Stays cleanly at top-right (flush to y=9 when X/Y hide during top dialogues
@@ -985,30 +1033,49 @@ static_assert([]() constexpr {
 }(), "kAlbwBootPrewarmTextures must put 27 unique blocking UI seeds first followed by 133 unique non-blocking opening-room, UI/font/map, Blacksmith, Castle, Kakariko, and world seeds");
 
 inline constexpr std::string_view kAlbwDefaultPostTune =
-    "look=neutral vib=0.12 cas=0.10 casfar=0.0 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0\n";
+    "look=neutral vib=0.10 cas=0.16 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n";
+inline constexpr std::string_view kAlbwDefaultFxaa = "2\n";
+inline constexpr std::string_view kAlbwDefaultDeko3dAniso = "8\n";
+inline constexpr std::string_view kAlbwDefaultDynamicResolution = "2.5\n";
 inline constexpr std::string_view kAlbwDefaultPostAo = "0\n";
+inline constexpr std::string_view kAlbwDefaultPostBloom = "1\n";
+inline constexpr std::string_view kAlbwDefaultPostGrade = "1\n";
 inline constexpr std::string_view kAlbwDefaultDeko3dEarlySubmit = "0\n";
-inline constexpr std::string_view kAlbwPostTuneMigrationMarker = ".albw_v3_wave11_tune";
+inline constexpr std::string_view kAlbwWave11MigrationMarker = ".albw_v3_wave11_tune";
+inline constexpr std::string_view kAlbwPostTuneMigrationMarker = ".albw_v4_wave13d_tune";
 
-// One-time safe SD config migration: updates untouched v1/v2 default post_tune
-// (cas=0.6 / cas=0.22), untouched default post_ao (1), and untouched default
-// deko3d_early_submit (64 / 1) to the calmer Wave 11 defaults (cas=0.10
-// casfar=0.0 + post_ao=0 unlocking Maxwell Z24S8 CBC depth compression +
-// deko3d_early_submit=0) while strictly preserving any custom user edits.
-// Missing files are left to SeedMissingConfigFiles. Returns true when at least
-// one config file was rewritten.
+// One-time safe SD config migration:
+// - Wave 11 (.albw_v3_wave11_tune): updates untouched default post_ao (1 -> 0)
+//   and deko3d_early_submit (64/1 -> 0) to unlock Maxwell Z24S8 CBC depth
+//   compression + HW ZCULL while preserving any post-Wave-11 user AO choice.
+// - Wave 13D (.albw_v4_wave13d_tune): updates untouched v1/v2/v3 post_tune to
+//   Wave 13D clarity/bloom calibration (cas=0.16 casfar=0.0 bloom=0.10
+//   bloomth=0.80 gi=0.16), untouched stock fxaa (1 -> 2 SMAA 1x when MSAA is
+//   off), and untouched deko3d_aniso (4 -> 8), strictly preserving custom user
+//   edits. Missing files (including dynamic_resolution=2.5, deko3d_aniso=8,
+//   post_bloom=1, fxaa=2) are seeded cleanly by SeedMissingConfigFiles.
+// Returns true when at least one config file was rewritten.
 inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) noexcept {
     try {
         std::error_code ec;
         if (configDir.empty() || !std::filesystem::is_directory(configDir, ec) || ec) {
             return false;
         }
-        const auto markerPath = configDir / kAlbwPostTuneMigrationMarker;
-        if (std::filesystem::exists(markerPath, ec) || ec) {
+        const auto wave11MarkerPath = configDir / kAlbwWave11MigrationMarker;
+        const auto wave13dMarkerPath = configDir / kAlbwPostTuneMigrationMarker;
+        const bool needWave11 = !std::filesystem::exists(wave11MarkerPath, ec);
+        if (ec) {
             return false;
         }
-        const auto writeMarker = [&]() {
-            std::ofstream marker(markerPath, std::ios::binary | std::ios::trunc);
+        const bool needWave13d = !std::filesystem::exists(wave13dMarkerPath, ec);
+        if (ec) {
+            return false;
+        }
+        if (!needWave11 && !needWave13d) {
+            return false;
+        }
+        const auto writeMarker = [](const std::filesystem::path& path) {
+            std::ofstream marker(path, std::ios::binary | std::ios::trunc);
             if (marker) {
                 marker << "1\n";
                 marker.flush();
@@ -1070,42 +1137,76 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
         bool anyRewritten = false;
         std::string trimmed;
 
-        const auto postTunePath = configDir / "post_tune";
-        const int postTuneStatus = readTrimmedFile(postTunePath, trimmed);
-        if (postTuneStatus == 1) {
-            constexpr std::string_view kLegacyV1PreEdgeAa =
-                "look=neutral vib=0.12 cas=0.6 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
-            constexpr std::string_view kLegacyV1WithEdgeAa =
-                "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
-            constexpr std::string_view kLegacyV2Cas022 =
-                "look=neutral vib=0.12 cas=0.22 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
-            if (trimmed == kLegacyV1PreEdgeAa || trimmed == kLegacyV1WithEdgeAa ||
-                trimmed == kLegacyV2Cas022) {
-                if (!writeText(postTunePath, kAlbwDefaultPostTune)) {
+        if (needWave11) {
+            const auto postAoPath = configDir / "post_ao";
+            if (readTrimmedFile(postAoPath, trimmed) == 1 && (trimmed.empty() || trimmed == "1")) {
+                if (!writeText(postAoPath, kAlbwDefaultPostAo)) {
                     return false;
                 }
                 anyRewritten = true;
             }
-        }
 
-        const auto postAoPath = configDir / "post_ao";
-        if (readTrimmedFile(postAoPath, trimmed) == 1 && (trimmed.empty() || trimmed == "1")) {
-            if (!writeText(postAoPath, kAlbwDefaultPostAo)) {
-                return false;
+            const auto earlySubmitPath = configDir / "deko3d_early_submit";
+            if (readTrimmedFile(earlySubmitPath, trimmed) == 1 &&
+                (trimmed.empty() || trimmed == "64" || trimmed == "1")) {
+                if (!writeText(earlySubmitPath, kAlbwDefaultDeko3dEarlySubmit)) {
+                    return false;
+                }
+                anyRewritten = true;
             }
-            anyRewritten = true;
+            writeMarker(wave11MarkerPath);
         }
 
-        const auto earlySubmitPath = configDir / "deko3d_early_submit";
-        if (readTrimmedFile(earlySubmitPath, trimmed) == 1 &&
-            (trimmed.empty() || trimmed == "64" || trimmed == "1")) {
-            if (!writeText(earlySubmitPath, kAlbwDefaultDeko3dEarlySubmit)) {
-                return false;
+        if (needWave13d) {
+            const auto postTunePath = configDir / "post_tune";
+            if (readTrimmedFile(postTunePath, trimmed) == 1) {
+                constexpr std::string_view kLegacyV1PreEdgeAa =
+                    "look=neutral vib=0.12 cas=0.6 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
+                constexpr std::string_view kLegacyV1WithEdgeAa =
+                    "look=neutral vib=0.12 cas=0.6 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
+                constexpr std::string_view kLegacyV2Cas022 =
+                    "look=neutral vib=0.12 cas=0.22 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
+                constexpr std::string_view kLegacyV3Wave11 =
+                    "look=neutral vib=0.12 cas=0.10 casfar=0.0 edgeaa=0.85 bloom=0.14 bloomth=0.65 gi=0.2 ao=0.5 aor=2.0";
+                if (trimmed == kLegacyV1PreEdgeAa || trimmed == kLegacyV1WithEdgeAa ||
+                    trimmed == kLegacyV2Cas022 || trimmed == kLegacyV3Wave11) {
+                    if (!writeText(postTunePath, kAlbwDefaultPostTune)) {
+                        return false;
+                    }
+                    anyRewritten = true;
+                }
             }
-            anyRewritten = true;
+
+            // Upgrade untouched stock FXAA ("1" / empty) to SMAA 1x ("2") only
+            // when hardware MSAA is not explicitly configured.
+            std::string msaaTrimmed;
+            const int msaaStatus = readTrimmedFile(configDir / "deko3d_msaa", msaaTrimmed);
+            const bool msaaActive =
+                (msaaStatus == 1 && !msaaTrimmed.empty() && msaaTrimmed != "0" &&
+                 msaaTrimmed != "off" && msaaTrimmed != "false");
+            if (!msaaActive) {
+                const auto fxaaPath = configDir / "fxaa";
+                if (readTrimmedFile(fxaaPath, trimmed) == 1 &&
+                    (trimmed.empty() || trimmed == "1")) {
+                    if (!writeText(fxaaPath, kAlbwDefaultFxaa)) {
+                        return false;
+                    }
+                    anyRewritten = true;
+                }
+            }
+
+            const auto anisoPath = configDir / "deko3d_aniso";
+            if (readTrimmedFile(anisoPath, trimmed) == 1 &&
+                (trimmed.empty() || trimmed == "4")) {
+                if (!writeText(anisoPath, kAlbwDefaultDeko3dAniso)) {
+                    return false;
+                }
+                anyRewritten = true;
+            }
+
+            writeMarker(wave13dMarkerPath);
         }
 
-        writeMarker();
         return anyRewritten;
     } catch (...) {
         return false;
@@ -1179,7 +1280,10 @@ inline void RegisterTitleHooks() noexcept {
     h.ShowDistanceFogSetting = false;
     h.ShowMotionSettings = false;
     h.DefaultDepthPrepassOff = true;
+    h.DefaultPostAoOff = true;
     h.DefaultTriggersAsShoulders = true;
+    h.GpuScaleForceWorldTextures = true;
+    h.GpuScaleForceLargeUnreplaced2d = true;
     h.ButtonMapActionLabels = {
         "A", "B", "X", "Y",
         "L (Boots)", "R (Shield)", "ZL (Map Out)", "ZR (Map In)",
@@ -1225,10 +1329,15 @@ inline void RegisterTitleHooks() noexcept {
         {0x004C5C7CU, 0x00008000U, 0x00010000U, 2U},
         {0x004C5AA4U, 0x00008000U, 0x00010000U, 2U},
     }};
-    static constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 3> kAlbwDefaultConfigFiles{{
-        {"post_tune", kAlbwDefaultPostTune},
-        {"post_ao", kAlbwDefaultPostAo},
+    static constexpr std::array<StarboardCtr::TitleDefaultConfigFile, 8> kAlbwDefaultConfigFiles{{
+        {"deko3d_aniso", kAlbwDefaultDeko3dAniso},
         {"deko3d_early_submit", kAlbwDefaultDeko3dEarlySubmit},
+        {"dynamic_resolution", kAlbwDefaultDynamicResolution},
+        {"fxaa", kAlbwDefaultFxaa},
+        {"post_ao", kAlbwDefaultPostAo},
+        {"post_bloom", kAlbwDefaultPostBloom},
+        {"post_grade", kAlbwDefaultPostGrade},
+        {"post_tune", kAlbwDefaultPostTune},
     }};
     h.MinAppMemoryBytes = 96U << 20U;
     h.AotImm32Patches = kAlbwAotImm32Patches;
