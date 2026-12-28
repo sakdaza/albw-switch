@@ -226,13 +226,12 @@ inline constexpr std::array<std::string_view, 6U> kAlbwEarlyDungeonAuxRomFsPaths
     "World/Layout/MapTexture/Lyt_DungeonHera.bch",
 }};
 
-// Stage 4c/d archive sweep prefixes in priority order after FieldLight + IndoorLight.
-inline constexpr std::array<std::string_view, 7U> kAlbwSecondaryArchivePrefixes{{
+// Stage 4c/d archive sweep prefixes in priority order after FieldLight + FieldDark + IndoorLight.
+inline constexpr std::array<std::string_view, 6U> kAlbwSecondaryArchivePrefixes{{
     "/Archive/DungeonCastle",
     "/Archive/DungeonEast",
     "/Archive/DungeonHera",
     "/Archive/CaveLight",
-    "/Archive/FieldDark",
     "/Archive/IndoorDark",
     "/Archive/CaveDark",
 }};
@@ -609,15 +608,17 @@ inline void CollectAlbwBootRomFsPlan(
     }
 
     // Stage 3: Prioritize ONLY the active system language (~1.27 MiB) and ALL
-    // 45 /Archive/FieldLight*.szs files (41.95 MiB, central Hyrule 15..28, 34,
-    // 35 first) ahead of the 28.03 MiB World/Sound/Jack.bcsar bank and the
-    // other unused regional language directories (~5.1 MiB) so every Hyrule
-    // overworld seam finishes warming in < 5 s without background fs_bg stalls.
+    // Hyrule (/Archive/FieldLight*.szs, central Hyrule 15..28, 34, 35 first)
+    // and Lorule (/Archive/FieldDark*.szs) overworld archives ahead of
+    // /Archive/IndoorLight, the 28.03 MiB World/Sound/Jack.bcsar bank, and the
+    // other unused regional language directories (~5.1 MiB) so both Hyrule and
+    // Lorule overworld seams warm inside the 128 MiB cap without fs_bg stalls.
     enqueueActiveLanguageOnly();
     for (std::string_view path : kAlbwCentralHyruleFieldLightPaths) {
         enqueuePath(path, kAlbwRomFsMaxFileBytes);
     }
     enqueueArchivePrefix("/Archive/FieldLight");
+    enqueueArchivePrefix("/Archive/FieldDark");
     enqueueArchivePrefix("/Archive/IndoorLight");
     enqueueDir("/World/Sound/stream/", kAlbwRomFsMaxShortStreamBytes);
     enqueuePath("World/Sound/Jack.bcsar", kAlbwRomFsMaxSoundArchiveBytes);
@@ -627,8 +628,8 @@ inline void CollectAlbwBootRomFsPlan(
     }
 
     // Stage 4: Early-dungeon common BCHs & map textures, then early dungeons,
-    // Hyrule caves, remaining Course/Layout assets, Lorule stages, and all
-    // remaining dungeons (House of Gales, Lorule temples, etc.) up to cap.
+    // Hyrule caves, remaining Course/Layout assets, Lorule indoor/cave stages,
+    // and all remaining dungeons (House of Gales, Lorule temples, etc.) up to cap.
     for (std::string_view path : kAlbwEarlyDungeonAuxRomFsPaths) {
         enqueuePath(path, kAlbwRomFsMaxFileBytes);
     }

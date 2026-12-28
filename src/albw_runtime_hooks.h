@@ -410,6 +410,9 @@ class AlbwRuntimeHooks {
     static constexpr uint32_t kStageMgrPrefetchAreaOffset = 0xDCU;
     static constexpr uint32_t kPreloadTriggerWorldOffset = 0x424U;
     static constexpr uint32_t kPreloadTriggerAreaOffset = 0x428U;
+    static constexpr uint64_t kPreloadDelaySuppressWindowTicks = 10U;
+    static constexpr uint32_t kCrossingDelaySuppressWindowFrames = 20U;
+    static constexpr float kSeamDelaySuppressDist = 8.0F;
     static constexpr uint32_t kPlayerDataHpOffset = 0x598U;
     static constexpr uint32_t kPlayerDataMaxHpOffset = 0x599U;
     static constexpr uint32_t kPlayerDataEnergyGaugeOffset = 0x5F8U;
@@ -786,6 +789,7 @@ class AlbwRuntimeHooks {
         mLastDungeonResetPlayer = 0;
         mPreloadTick = 0U;
         mLastPreloadTriggerTick = 0U;
+        mHasPreloadTriggerTick = false;
         mPreloadRecent = {};
         mPreloadLastWorld = -1;
         mPreloadLastArea = -1;
@@ -797,6 +801,10 @@ class AlbwRuntimeHooks {
         mHasGroundedPlayerY = false;
         mLastGroundedPlayerY = 0.0F;
         mCrossingDelaySuppressFrames = 0U;
+        mDelayLastStageWorld = -1;
+        mDelayLastStageArea = -1;
+        mCameraHookUpdatedDelayThisFrame = false;
+        mCameraZoomNearSeam = false;
         mSuppressInputFrameDelay.store(false, std::memory_order_relaxed);
         mActiveOverworldWorld = -1;
         mActiveOverworldArea = -1;
@@ -842,6 +850,13 @@ class AlbwRuntimeHooks {
 
         if (!EnsureSignatureChecked(memory) || mBuild == nullptr) {
             mCameraZoomSnapNextGameplay = true;
+            mCrossingDelaySuppressFrames = 0U;
+            mHasPreloadTriggerTick = false;
+            mDelayLastStageWorld = -1;
+            mDelayLastStageArea = -1;
+            mCameraHookUpdatedDelayThisFrame = false;
+            mCameraZoomNearSeam = false;
+            mSuppressInputFrameDelay.store(false, std::memory_order_relaxed);
             mGuestSnapshot = {};
             mGuestSnapshot.PlayerValid = false;
             detail::MenuTransport().PublishSnapshot(mGuestSnapshot);
@@ -926,6 +941,12 @@ class AlbwRuntimeHooks {
         //    request the way the game's own item screen does.
         AlbwMenuTransport& transport = detail::MenuTransport();
         SyncNativeMenu(memory, playerCtxValid, playerCtx, transport);
+
+        // 0b. Unconditionally update input-frame-delay suppression on every
+        //     guest frame (border preloads, interior overworld seams, and area
+        //     transitions) even when kCameraZoomHookPc is inactive (Normal zoom,
+        //     non-widescreen).
+        UpdateInputFrameDelaySuppression(memory, playerCtxValid, playerCtx);
 
         // 3. Built-in RAM-only cheats (strictly guarded by valid in-game PlayerContext).
         if (hasPlayerCtx) {
@@ -1216,6 +1237,31 @@ class AlbwRuntimeHooks {
     [[nodiscard]] static constexpr OverworldSafeBounds ComputeOverworldSafeCameraBounds(
         int8_t world, float atX, float atZ) noexcept {
         return ComputeOverworldSafeCameraBounds(world, -1, atX, atZ);
+    }
+
+    [[nodiscard]] static constexpr bool IsNearOverworldInteriorSeam(
+        int8_t world, int32_t areaId, float posX, float posZ) noexcept {
+        if (!AlbwIsOverworld(world) || !std::isfinite(posX) || !std::isfinite(posZ) ||
+            std::fabs(posX) > 350.0F || std::fabs(posZ) > 350.0F) {
+            return false;
+        }
+        const int32_t resolvedArea = ResolveOverworldAreaId(world, areaId, posX, posZ);
+        if (world == 0 && (resolvedArea == 33 || resolvedArea == 37 || resolvedArea == 38)) {
+            return false;
+        }
+        const OverworldSafeBounds zone = ComputeOverworldAreaBoundsById(
+            world, resolvedArea, posX, posZ);
+        if (zone.HasSecondaryPlane) {
+            return false;
+        }
+        const bool outerW = (zone.MinX <= -126.0F);
+        const bool outerE = (zone.MaxX >= 126.0F);
+        const bool outerN = (zone.MinZ <= -122.0F);
+        const bool outerS = (zone.MaxZ >= 125.0F);
+        return (!outerW && (posX - zone.MinX) <= kSeamDelaySuppressDist) ||
+               (!outerE && (zone.MaxX - posX) <= kSeamDelaySuppressDist) ||
+               (!outerN && (posZ - zone.MinZ) <= kSeamDelaySuppressDist) ||
+               (!outerS && (zone.MaxZ - posZ) <= kSeamDelaySuppressDist);
     }
 
     // Computes a silky-smooth crossing-corridor clamp when transitioning
@@ -2249,8 +2295,11 @@ class AlbwRuntimeHooks {
             }
         }
 
-        // Record this trigger's requested (world, area) in our tiny recent window.
+        // Record this trigger's requested (world, area) in our tiny recent window
+        // and immediately suppress input-frame-delay regardless of camera zoom mode.
         mLastPreloadTriggerTick = mPreloadTick;
+        mHasPreloadTriggerTick = true;
+        mSuppressInputFrameDelay.store(true, std::memory_order_relaxed);
         bool recorded = false;
         size_t oldestIdx = 0U;
         for (size_t i = 0U; i < mPreloadRecent.size(); ++i) {
@@ -4468,7 +4517,9 @@ class AlbwRuntimeHooks {
                                 mBorderPan.CurFinalX = mLastFinalCamAtX;
                                 mBorderPan.CurFinalZ = mLastFinalCamAtZ;
                                 mBorderPan.FramesElapsed = 0U;
-                                mCrossingDelaySuppressFrames = 20U;
+                                mCrossingDelaySuppressFrames =
+                                    std::max<uint32_t>(mCrossingDelaySuppressFrames,
+                                                       kCrossingDelaySuppressWindowFrames);
                             } else {
                                 mBorderPan.Active = false;
                             }
@@ -6115,22 +6166,20 @@ class AlbwRuntimeHooks {
                         // Bypass pre-step input-frame-delay sleep when approaching or
                         // crossing an interior overworld seam so region-load swaps get
                         // the full VSync refresh budget (+7..8 ms) on stock Switch clocks.
-                        constexpr float kSeamDelaySuppressDist = 8.0F;
                         const bool nearInteriorSeam =
                             (!outerW && (camAt[0] - effMinX) <= kSeamDelaySuppressDist) ||
                             (!outerE && (effMaxX - camAt[0]) <= kSeamDelaySuppressDist) ||
                             (!outerN && (camAt[2] - effMinZ) <= kSeamDelaySuppressDist) ||
                             (!outerS && (effMaxZ - camAt[2]) <= kSeamDelaySuppressDist);
-                        const bool preloadRecent =
-                            mLastPreloadTriggerTick != 0U &&
-                            mPreloadTick >= mLastPreloadTriggerTick &&
-                            (mPreloadTick - mLastPreloadTriggerTick) <= 10U;
+                        const bool preloadRecent = IsPreloadTriggerRecent();
                         const bool suppressDelayNow =
                             mBorderPan.Active || mCrossingDelaySuppressFrames > 0U ||
                             preloadRecent || nearInteriorSeam;
                         if (mCrossingDelaySuppressFrames > 0U) {
                             --mCrossingDelaySuppressFrames;
                         }
+                        mCameraZoomNearSeam = nearInteriorSeam;
+                        mCameraHookUpdatedDelayThisFrame = true;
                         mSuppressInputFrameDelay.store(suppressDelayNow,
                                                        std::memory_order_relaxed);
                         // Cache steady frustum snapshots for both normal gameplay
@@ -6491,8 +6540,22 @@ class AlbwRuntimeHooks {
             mHasGroundedPlayerY = false;
             mEdgeShiftBlending = false;
             mWasWallMergeActive = false;
-            mCrossingDelaySuppressFrames = 0U;
-            mSuppressInputFrameDelay.store(false, std::memory_order_relaxed);
+            mCameraZoomNearSeam = false;
+            if (autoResetToNormal) {
+                mCrossingDelaySuppressFrames = 0U;
+                mHasPreloadTriggerTick = false;
+                mCameraHookUpdatedDelayThisFrame = true;
+                mSuppressInputFrameDelay.store(false, std::memory_order_relaxed);
+            } else {
+                const bool preloadRecent = IsPreloadTriggerRecent();
+                const bool suppressDelayNow =
+                    mCrossingDelaySuppressFrames > 0U || preloadRecent;
+                if (mCrossingDelaySuppressFrames > 0U) {
+                    --mCrossingDelaySuppressFrames;
+                }
+                mCameraHookUpdatedDelayThisFrame = true;
+                mSuppressInputFrameDelay.store(suppressDelayNow, std::memory_order_relaxed);
+            }
             mActiveOverworldWorld = -1;
             mActiveOverworldArea = -1;
             if (!isTitleOverworld) {
@@ -7457,6 +7520,7 @@ class AlbwRuntimeHooks {
     int8_t mLastDungeonResetPlayer = 0;
     uint64_t mPreloadTick = 0U;
     uint64_t mLastPreloadTriggerTick = 0U;
+    bool mHasPreloadTriggerTick = false;
     std::array<PreloadSeenEntry, 4> mPreloadRecent{};
     int8_t mPreloadLastWorld = -1;
     int32_t mPreloadLastArea = -1;
@@ -7465,7 +7529,78 @@ class AlbwRuntimeHooks {
     bool mHasGroundedPlayerY = false;
     float mLastGroundedPlayerY = 0.0F;
     uint32_t mCrossingDelaySuppressFrames = 0U;
+    int8_t mDelayLastStageWorld = -1;
+    int32_t mDelayLastStageArea = -1;
+    bool mCameraHookUpdatedDelayThisFrame = false;
+    bool mCameraZoomNearSeam = false;
     std::atomic<bool> mSuppressInputFrameDelay{false};
+
+    [[nodiscard]] bool IsPreloadTriggerRecent() const noexcept {
+        return mHasPreloadTriggerTick &&
+               mPreloadTick >= mLastPreloadTriggerTick &&
+               (mPreloadTick - mLastPreloadTriggerTick) <= kPreloadDelaySuppressWindowTicks;
+    }
+
+    template <typename Memory>
+    void UpdateInputFrameDelaySuppression(Memory& memory, bool playerCtxValid,
+                                          const PlayerContext& playerCtx) noexcept {
+        const bool cameraHookRan = mCameraHookUpdatedDelayThisFrame;
+        const bool cameraNearSeam = cameraHookRan && mCameraZoomNearSeam;
+        mCameraHookUpdatedDelayThisFrame = false;
+        mCameraZoomNearSeam = false;
+
+        if (!mStats.CameraZoomHookPatched) {
+            mBorderPan.Active = false;
+        }
+
+        const bool inTitleOrMenu = !playerCtxValid || IsTitleFileSelectOrDemo(memory);
+        const bool hardReset = IsDedicatedDemoWorld(memory) || IsOctoballDerbyStage(memory);
+        if (inTitleOrMenu || hardReset) {
+            mCrossingDelaySuppressFrames = 0U;
+            mHasPreloadTriggerTick = false;
+            mDelayLastStageWorld = -1;
+            mDelayLastStageArea = -1;
+            mSuppressInputFrameDelay.store(false, std::memory_order_relaxed);
+            return;
+        }
+
+        int8_t stageWorld = -1;
+        int32_t stageArea = -1;
+        const bool haveStage = ReadStageWorld(memory, stageWorld, &stageArea);
+        const bool validStage = haveStage && stageWorld >= 0 && stageArea >= 0;
+        if (validStage) {
+            if (mDelayLastStageWorld >= 0 && mDelayLastStageArea >= 0 &&
+                (stageWorld != mDelayLastStageWorld || stageArea != mDelayLastStageArea)) {
+                mCrossingDelaySuppressFrames =
+                    std::max<uint32_t>(mCrossingDelaySuppressFrames,
+                                       kCrossingDelaySuppressWindowFrames);
+            }
+            mDelayLastStageWorld = stageWorld;
+            mDelayLastStageArea = stageArea;
+        }
+
+        bool nearInteriorSeam = cameraNearSeam;
+        if (!nearInteriorSeam && validStage && AlbwIsOverworld(stageWorld)) {
+            uint32_t posXBits = 0U;
+            uint32_t posZBits = 0U;
+            if (ReadU32(memory, playerCtx.PlayerData + kPlayerDataPositionOffset, posXBits) &&
+                ReadU32(memory, playerCtx.PlayerData + kPlayerDataPositionOffset + 8U, posZBits)) {
+                const float posX = std::bit_cast<float>(posXBits);
+                const float posZ = std::bit_cast<float>(posZBits);
+                nearInteriorSeam = IsNearOverworldInteriorSeam(stageWorld, stageArea, posX, posZ);
+            }
+        }
+
+        const bool preloadRecent = IsPreloadTriggerRecent();
+        const bool suppressDelayNow =
+            (mStats.CameraZoomHookPatched && mBorderPan.Active) ||
+            mCrossingDelaySuppressFrames > 0U ||
+            preloadRecent || nearInteriorSeam;
+        if (!cameraHookRan && mCrossingDelaySuppressFrames > 0U) {
+            --mCrossingDelaySuppressFrames;
+        }
+        mSuppressInputFrameDelay.store(suppressDelayNow, std::memory_order_relaxed);
+    }
     struct OverworldBorderPanState {
         bool Active = false;
         int8_t World = -1;

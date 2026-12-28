@@ -522,16 +522,17 @@ void TestSignaturesAndRegionDetection() {
                 "retry after early-boot code mapping must match EU and patch frustum hook");
     }
 
-    // Verify RegisterTitleHooks wires Wave 13D ScaleForce flags, DefaultPostAoOff,
-    // and DefaultConfigFiles, and seeds missing config files without overwriting
-    // existing user overrides.
+    // Verify RegisterTitleHooks wires Wave 13D ScaleForce flags, DefaultDepthPrepassOff,
+    // DefaultPostAoOff, and DefaultConfigFiles, and seeds missing config files without
+    // overwriting existing user overrides.
     {
         RegisterTitleHooks();
         const auto& hooks = StarboardCtr::GetTitleHooks();
         Require(hooks.GpuScaleForceWorldTextures &&
                     hooks.GpuScaleForceLargeUnreplaced2d &&
+                    hooks.DefaultDepthPrepassOff &&
                     hooks.DefaultPostAoOff,
-                "RegisterTitleHooks must enable GPU ScaleForce world + large 2D upscaling and DefaultPostAoOff");
+                "RegisterTitleHooks must enable GPU ScaleForce world + large 2D upscaling, DefaultDepthPrepassOff, and DefaultPostAoOff");
         const auto& defaults = hooks.DefaultConfigFiles;
         constexpr std::string_view kExpectedPostTune =
             "look=neutral vib=0.10 cas=0.16 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n";
@@ -9218,6 +9219,89 @@ int main() {
         const float crossFrame7AtX = sim.Mem.GetF32(lookAt + 0x40U);
         Require(crossFrame7AtX > preCrossAtX + 1.5F && crossFrame7AtX < -48.0F,
                 "Smooth border pan glides progressively across the interior seam after Frame 1");
+        // Wave 21D: SuppressInputFrameDelay must update unconditionally on
+        // BorderPreloadTrigger, interior seam proximity, and area transitions
+        // even when Normal zoom + non-widescreen keeps kCameraZoomHookPc unpatched!
+        {
+            SyntheticAlbw normalSim(0U);
+            MapPlayerData(normalSim);
+            const auto& nb = normalSim.Build;
+            constexpr uint32_t kTrig = 0x0A180000U;
+            normalSim.Mem.MapRange(kTrig, 0x500U);
+            normalSim.Mem.PutU32(nb.BorderPreloadTriggerVtableSlot, nb.BorderPreloadTriggerCalcOrigPc);
+            normalSim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+            normalSim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 15);
+            normalSim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset, -96.0F);
+            normalSim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 4U, 0.0F);
+            normalSim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 8U, 0.0F);
+
+            AlbwRuntimeHooks normalHooks;
+            AlbwRuntimeConfig normalCfg{};
+            normalCfg.WidescreenFrustumEnabled = false;
+            normalCfg.CameraDistanceIndex = AlbwRuntimeConfig::kNormalCameraDistanceIndex;
+            normalCfg.CustomCameraZoom = 0.0F;
+            normalHooks.Update(normalSim.Mem, normalCfg);
+            Require(!normalHooks.GetStats().CameraZoomHookPatched &&
+                        normalHooks.GetStats().PreloadHookPatched &&
+                        !normalHooks.SuppressInputFrameDelay(),
+                    "Normal zoom non-wide leaves kCameraZoomHookPc unpatched and keeps SuppressInputFrameDelay off in Kakariko center");
+
+            // 1) BorderPreloadTrigger immediately suppresses input-frame-delay for 10 ticks, then expires.
+            normalSim.Mem.PutU8(kTrig + AlbwRuntimeHooks::kPreloadTriggerWorldOffset, 0U);
+            normalSim.Mem.PutS32(kTrig + AlbwRuntimeHooks::kPreloadTriggerAreaOffset, 16);
+            FakeState pst{};
+            pst.r[0] = kTrig;
+            pst.r[14] = 0x00222222U;
+            uint32_t pNext = 0U;
+            Require(normalHooks.ExecuteHook(AlbwRuntimeHooks::kPreloadHookPc, pst, normalSim.Mem, &pNext) &&
+                        pNext == nb.BorderPreloadTriggerCalcOrigPc &&
+                        normalHooks.SuppressInputFrameDelay(),
+                    "BorderPreloadTrigger immediately engages SuppressInputFrameDelay at Normal zoom non-wide");
+            for (int f = 0; f < 10; ++f) {
+                normalHooks.Update(normalSim.Mem, normalCfg);
+                Require(normalHooks.SuppressInputFrameDelay(),
+                        "SuppressInputFrameDelay remains active across 10-tick preload window at Normal zoom non-wide");
+            }
+            normalHooks.Update(normalSim.Mem, normalCfg);
+            Require(!normalHooks.SuppressInputFrameDelay(),
+                    "SuppressInputFrameDelay expires cleanly after 10-tick preload window");
+
+            // 2) Approaching an interior overworld seam engages suppression at Normal zoom non-wide.
+            normalSim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset, -68.0F);
+            normalHooks.Update(normalSim.Mem, normalCfg);
+            Require(normalHooks.SuppressInputFrameDelay(),
+                    "Approaching Kakariko East interior seam arms SuppressInputFrameDelay at Normal zoom non-wide");
+            normalSim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset, -96.0F);
+            normalHooks.Update(normalSim.Mem, normalCfg);
+            Require(!normalHooks.SuppressInputFrameDelay(),
+                    "Leaving interior seam clears SuppressInputFrameDelay at Normal zoom non-wide");
+
+            // 3) Seamless area crossing (FieldLight A15 -> A16, centered in A16 [-64,-32]x[-32,0]
+            //    at (-48, -16), 16u from every seam) arms 20 frames of delay suppression even
+            //    without kCameraZoomHookPc or BorderPreloadTrigger.
+            normalSim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 16);
+            normalSim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset, -48.0F);
+            normalSim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 8U, -16.0F);
+            for (int f = 0; f < 20; ++f) {
+                normalHooks.Update(normalSim.Mem, normalCfg);
+                Require(normalHooks.SuppressInputFrameDelay(),
+                        "Area transition suppresses input-frame-delay across full 20-frame crossing window at Normal zoom non-wide");
+            }
+            normalHooks.Update(normalSim.Mem, normalCfg);
+            Require(!normalHooks.SuppressInputFrameDelay(),
+                    "Area transition delay suppression expires cleanly after 20 frames");
+
+            // 4) Entering Lorule (FieldDark) area transition also arms suppression, and Demo clears it.
+            normalSim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 1U);
+            normalSim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 16);
+            normalHooks.Update(normalSim.Mem, normalCfg);
+            Require(normalHooks.SuppressInputFrameDelay(),
+                    "Transition into Lorule (FieldDark) arms SuppressInputFrameDelay at Normal zoom non-wide");
+            normalSim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 8U);
+            normalHooks.Update(normalSim.Mem, normalCfg);
+            Require(!normalHooks.SuppressInputFrameDelay(),
+                    "Dedicated Demo world clears SuppressInputFrameDelay immediately");
+        }
         // Verify platform jump-down across playerY = 3.6 -> 3.4 has zero 1-frame lurch!
         sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 15);
         sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset, -96.0F);
@@ -12699,8 +12783,8 @@ int main() {
                 "PlanAlbwBootRomFsWarm does not double-skip post-sync hotspots when LocateFile filters MemoryBuffer files");
 
         // 2c) Stage 3 priority fix: active language ONLY + all FieldLight (with central Hyrule
-        //     FieldLight15..28, 34, 35 at the very front!) MUST warm strictly BEFORE Jack.bcsar
-        //     and BEFORE unused language packs!
+        //     FieldLight15..28, 34, 35 at the very front) + all FieldDark (Lorule) MUST warm
+        //     strictly BEFORE IndoorLight, Jack.bcsar, and unused language packs!
         {
             SynthRomFs prio{};
             prio.Files.push_back({"EU_English/Message.szs", 1000U, std::vector<uint8_t>(256U, 1U), false});
@@ -12710,6 +12794,9 @@ int main() {
             prio.Files.push_back({"Archive/FieldLight1.szs", 5000U, std::vector<uint8_t>(256U, 5U), false});
             prio.Files.push_back({"Archive/FieldLight15.szs", 6000U, std::vector<uint8_t>(256U, 6U), false});
             prio.Files.push_back({"Archive/FieldLight34.szs", 7000U, std::vector<uint8_t>(256U, 7U), false});
+            prio.Files.push_back({"Archive/FieldDark1.szs", 8000U, std::vector<uint8_t>(256U, 8U), false});
+            prio.Files.push_back({"Archive/FieldDark16.szs", 9000U, std::vector<uint8_t>(256U, 9U), false});
+            prio.Files.push_back({"Archive/IndoorLight3.szs", 10000U, std::vector<uint8_t>(256U, 10U), false});
 
             StarboardCtr::TitleRomFsReader prioReader = reader;
             prioReader.Context = &prio;
@@ -12722,7 +12809,8 @@ int main() {
                 return -1;
             };
 
-            // English active: EU_English -> FieldLight15 -> FieldLight34 -> FieldLight1 -> Jack -> EU_French/EU_German.
+            // English active: EU_English -> FieldLight15 -> FieldLight34 -> FieldLight1 ->
+            // FieldDark1 -> FieldDark16 -> IndoorLight3 -> Jack -> EU_French/EU_German.
             std::vector<StarboardCtr::TitleRomFsWarmRange> enRanges;
             (void)PlanAlbwBootRomFsWarmRanges(prioReader, enRanges, &syncPrefixBytes, 0U, 64ULL * 1024ULL, "en");
             const int iEn = indexOf(enRanges, 1000U);
@@ -12732,20 +12820,37 @@ int main() {
             const int iFl1 = indexOf(enRanges, 5000U);
             const int iFl15 = indexOf(enRanges, 6000U);
             const int iFl34 = indexOf(enRanges, 7000U);
+            const int iFd1 = indexOf(enRanges, 8000U);
+            const int iFd16 = indexOf(enRanges, 9000U);
+            const int iIndoor = indexOf(enRanges, 10000U);
             Require(iEn >= 0 && iFl15 >= 0 && iFl34 >= 0 && iFl1 >= 0 &&
+                        iFd1 >= 0 && iFd16 >= 0 && iIndoor >= 0 &&
                         iJack >= 0 && iFr >= 0 && iDe >= 0 &&
                         iEn < iFl15 && iFl15 < iFl34 && iFl34 < iFl1 &&
-                        iFl1 < iJack && iJack < iFr && iJack < iDe,
-                    "English warm queue puts EU_English + central FieldLight15/34 + outer FieldLight1 strictly BEFORE Jack.bcsar and unused languages");
+                        iFl1 < iFd1 && iFd1 < iFd16 && iFd16 < iIndoor &&
+                        iIndoor < iJack && iJack < iFr && iJack < iDe,
+                    "English warm queue puts EU_English + FieldLight + FieldDark strictly BEFORE IndoorLight, Jack.bcsar, and unused languages");
 
-            // German active: EU_German warms first, EU_English & EU_French defer AFTER Jack.bcsar!
+            // Under a tight warm cap sized for active lang + FieldLight + FieldDark (1536 bytes),
+            // both FieldLight and FieldDark warm inside the cap while IndoorLight and Jack.bcsar defer.
+            std::vector<StarboardCtr::TitleRomFsWarmRange> tightRanges;
+            (void)PlanAlbwBootRomFsWarmRanges(prioReader, tightRanges, &syncPrefixBytes, 0U, 1536ULL, "en");
+            Require(indexOf(tightRanges, 5000U) >= 0 && indexOf(tightRanges, 6000U) >= 0 &&
+                        indexOf(tightRanges, 7000U) >= 0 && indexOf(tightRanges, 8000U) >= 0 &&
+                        indexOf(tightRanges, 9000U) >= 0 && indexOf(tightRanges, 10000U) < 0 &&
+                        indexOf(tightRanges, 4000U) < 0,
+                    "Tight warm cap keeps all FieldLight and FieldDark tiles ahead of IndoorLight and Jack.bcsar");
+
+            // German active: EU_German -> FieldLight -> FieldDark -> IndoorLight -> Jack -> unused languages.
             std::vector<StarboardCtr::TitleRomFsWarmRange> deRanges;
             (void)PlanAlbwBootRomFsWarmRanges(prioReader, deRanges, &syncPrefixBytes, 0U, 64ULL * 1024ULL, "de");
             Require(indexOf(deRanges, 3000U) < indexOf(deRanges, 6000U) &&
-                        indexOf(deRanges, 6000U) < indexOf(deRanges, 4000U) &&
+                        indexOf(deRanges, 5000U) < indexOf(deRanges, 8000U) &&
+                        indexOf(deRanges, 9000U) < indexOf(deRanges, 10000U) &&
+                        indexOf(deRanges, 10000U) < indexOf(deRanges, 4000U) &&
                         indexOf(deRanges, 4000U) < indexOf(deRanges, 1000U) &&
                         indexOf(deRanges, 4000U) < indexOf(deRanges, 2000U),
-                    "German warm queue prioritizes EU_German + FieldLight15 before Jack.bcsar and defers unused EU_English/EU_French");
+                    "German warm queue prioritizes EU_German + FieldLight + FieldDark before IndoorLight/Jack.bcsar and defers unused languages");
         }
 
         // 3) Optional real romfs.bin verification via env var (zero hardcoded host paths in git).
