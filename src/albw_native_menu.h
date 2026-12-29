@@ -1074,8 +1074,9 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
     // frames where Draw is not invoked) so MinimapUpAt and frame-counted
     // MinimapReenterGuard suppress 1-5 frame transient pops (e.g. dialogue/sign
     // page turns) regardless of dt.
-    const bool minimapOnlyNow = !menu.Open && !menu.CloseToMinimap && AlbwMinimapUp(shared);
-    if (menu.Open) {
+    const bool pauseCloseHoldingPre = !menu.Open && menu.PauseCloseHoldFrames > 0U;
+    const bool minimapOnlyNow = !menu.Open && !pauseCloseHoldingPre && !menu.CloseToMinimap && AlbwMinimapUp(shared);
+    if (menu.Open || pauseCloseHoldingPre) {
         menu.MinimapReenterGuard = false;
         menu.MinimapReenterFrames = 0U;
     } else if (!minimapOnlyNow && !menu.CloseToMinimap) {
@@ -1091,7 +1092,7 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
             menu.MinimapUpAt = input.Seconds;
         }
     }
-    menu.MinimapWasUp = menu.Open || menu.CloseToMinimap || minimapOnlyNow;
+    menu.MinimapWasUp = menu.Open || pauseCloseHoldingPre || menu.CloseToMinimap || minimapOnlyNow;
 
     StarboardCtr::TitleOverlayInputResult result{};
     result.SuppressLowerPopupTransform = true;
@@ -1358,7 +1359,7 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
         }
         result.SwallowButtons = B::Plus | B::Minus;
         bool tappedMinimap = false;
-        if (pointerPressed && AlbwMinimapUp(shared)) {
+        if (pointerPressed && menu.PauseCloseHoldFrames == 0U && AlbwMinimapUp(shared)) {
             const AlbwMenuLayout layout = AlbwComputeMenuLayout(720.0F * menu.CanvasAspect, 720.0F, snapshot.World);
             const float fx = input.PointerX * layout.Width;
             const float fy = input.PointerY * layout.Height;
@@ -1393,7 +1394,7 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
         // Live corner minimap zoom during overworld gameplay: bound Map In
         // (default R -> 3DS ZR) zooms in centred on Link, bound Map Out
         // (default L -> 3DS ZL) zooms back out (direct FieldMap state calls).
-        if (AlbwMinimapUp(shared) && AlbwIsOverworld(snapshot.World) &&
+        if (menu.PauseCloseHoldFrames == 0U && AlbwMinimapUp(shared) && AlbwIsOverworld(snapshot.World) &&
             !menu.MapView.IsZoomTransition() && !shared.Action.Pending) {
             const bool mapZoomed = menu.MapView.Zoomed() || snapshot.MapZoomState == 2U;
             const bool mapZoomedOut = !menu.MapView.Zoomed() && (!snapshot.MapPaneValid || snapshot.MapZoomState == 0U);
@@ -1994,15 +1995,30 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
 [[nodiscard]] inline StarboardCtr::TitleOverlayInputResult AlbwMenuHandleInput(
     AlbwMenuShared& shared, const StarboardCtr::TitleOverlayInput& input) noexcept {
     auto result = AlbwMenuHandleInputImpl(shared, input);
-    // Compute HideHud from the post-input menu state so closing Items/Gear/System
-    // releases HideHud on the close frame itself (zero stale HideHud frame) and
-    // opening the Full Map from the corner minimap keeps HUD visible during the
-    // initial bare-gameplay liftoff before the dimming scrim sweeps across.
+    // Compute HideHud from the post-input menu state so:
+    //  - Opening/holding the Pause Menu (Items/Gear/System), including across an
+    //    equip-commit + redraw tail (PauseCloseWaitForEquip || PauseCloseHoldFrames > 1U),
+    //    keeps gameplay HUD suppressed so hearts, stamina, and Y/X circles never
+    //    peek above the pause panel's top border.
+    //  - On the final 1-frame GX pipeline handoff (PauseCloseHoldFrames == 1U with
+    //    !PauseCloseWaitForEquip), HideHud releases so the guest pre-renders the
+    //    fresh HUD frame behind the last held panel frame and gameplay HUD reappears
+    //    cleanly on the exact same frame the panel dismisses (zero missing-HUD or
+    //    stale-icon flash).
+    //  - Opening Full Map from the corner minimap keeps HUD visible during the
+    //    initial bare-gameplay liftoff before the dimming scrim sweeps across.
     const bool mapOpeningLiftoff =
         shared.Menu.Open && shared.Menu.Tab == AlbwMenuTab::Map && shared.Menu.OpenFromMinimap &&
         !shared.Snapshot.WarpActive && !shared.Menu.WarpPending &&
         (input.Seconds - shared.Menu.OpenedAt) < (kAlbwMapOpenSeconds * 0.35);
-    result.HideHud = shared.Menu.Open && !mapOpeningLiftoff && !AlbwWarpDialogHidden(shared);
+    const bool pauseCloseHoldingHud =
+        !shared.Menu.Open &&
+        (shared.Menu.PauseCloseWaitForEquip || shared.Menu.PauseCloseHoldFrames > 1U);
+    result.HideHud = (shared.Menu.Open && !mapOpeningLiftoff && !AlbwWarpDialogHidden(shared)) ||
+                     pauseCloseHoldingHud;
+    if (shared.Menu.Open || shared.Menu.PauseCloseHoldFrames > 0U) {
+        result.BottomLeftAvoidWidth = 0.0F;
+    }
     const bool wantPauseMenuWorldPause =
         shared.Menu.Open && shared.Menu.Tab != AlbwMenuTab::Map &&
         !shared.Menu.ClosingToQuitConfirm && !shared.Snapshot.PauseMenuActive;

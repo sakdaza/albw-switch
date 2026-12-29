@@ -300,7 +300,9 @@ namespace detail {
 // warm parchment in carved stone bevels, royal crimson Collect board, and deep
 // description cards inspired by Gm_MainSystemItemTutorialT / CollectTutorialT.
 struct MenuPalette {
-    uint32_t Dim = Rgba(6, 10, 8, 138);
+    uint32_t Dim = Rgba(6, 10, 8, 156);
+    uint32_t PauseDim = Rgba(2, 5, 4, 178);
+    uint32_t PanelDropShadow = Rgba(0, 0, 0, 120);
     uint32_t Panel = Rgba(64, 40, 20, 255);
     uint32_t PanelInner = Rgba(50, 31, 15, 255);
     uint32_t PanelEdge = Rgba(230, 190, 92, 248);
@@ -1126,7 +1128,11 @@ void DrawMenu(StarboardCtr::TitleOverlayCanvas& canvas, const AlbwMenuShared& sh
         canvas.FillRect({panel.X, mapY, mapX - panel.X, layout.MapRect.H}, palette.Panel);
         canvas.FillRect({mapRight, mapY, panel.X + panel.W - mapRight, layout.MapRect.H}, palette.Panel);
     } else {
-        canvas.FillRect({0.0F, 0.0F, width, height}, palette.Dim);
+        // Crisp dark translucent scrim across the full viewport + soft elevation
+        // shadow so the surrounding 40px edges dim cleanly behind the modal panel.
+        canvas.FillRect({0.0F, 0.0F, width, height}, palette.PauseDim);
+        canvas.FillRect({panel.X - 4.0F * s, panel.Y + 6.0F * s, panel.W + 8.0F * s, panel.H + 8.0F * s},
+                        palette.PanelDropShadow, 22.0F * s);
         canvas.FillRect(panel, palette.Panel, 18.0F * s);
         const AlbwIconAtlas& atlas = IconAtlas();
         if (atlas.WoodTex != 0U) {

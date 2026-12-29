@@ -4309,6 +4309,12 @@ struct RecordingCanvas final : StarboardCtr::TitleOverlayCanvas {
         float Y = 0.0F;
         float Radius = 0.0F;
     };
+    struct FillRec {
+        StarboardCtr::TitleOverlayRect Rect{};
+        uint32_t Colour = 0U;
+        float Rounding = 0.0F;
+    };
+    std::vector<FillRec> FillRecords;
     std::vector<Disc> Discs;
     std::vector<Disc> StrokedCircles;
     std::vector<uint32_t> StrokedCircleColours;
@@ -4318,7 +4324,10 @@ struct RecordingCanvas final : StarboardCtr::TitleOverlayCanvas {
 
     [[nodiscard]] float Width() const noexcept override { return W; }
     [[nodiscard]] float Height() const noexcept override { return H; }
-    void FillRect(const StarboardCtr::TitleOverlayRect&, uint32_t, float) override { ++Fills; }
+    void FillRect(const StarboardCtr::TitleOverlayRect& rect, uint32_t colour, float rounding) override {
+        ++Fills;
+        FillRecords.push_back({rect, colour, rounding});
+    }
     void StrokeRect(const StarboardCtr::TitleOverlayRect&, uint32_t, float, float) override {}
     void FillCircle(float x, float y, float radius, uint32_t) override { Discs.push_back({x, y, radius}); }
     void StrokeCircle(float x, float y, float radius, uint32_t colour, float) override {
@@ -11479,7 +11488,9 @@ int main() {
 
                 // 1b) Closing Items right after equipping a new item holds the panel across
                 //     the guest slot commit + 5 fresh lower-screen redraw frames so the old
-                //     [Y]/[X] item icon never flashes for 1-2 frames after unpausing.
+                //     [Y]/[X] item icon never flashes for 1-2 frames after unpausing, and
+                //     keeps HideHud active until the final 1-frame GX pipeline handoff so
+                //     gameplay HUD never peeks above the panel during the hold.
                 ps = {};
                 ps.Snapshot.PlayerValid = true;
                 ps.Snapshot.World = 0;
@@ -11487,6 +11498,9 @@ int main() {
                 ps.Snapshot.MaxHp = 12U;
                 ps.Snapshot.SlotY = AlbwInv::kBow;
                 ps.Snapshot.SlotX = AlbwInv::kBombs;
+                ps.Menu.MinimapEnabled = true;
+                ps.Menu.MapOnLower = true;
+                ps.Menu.LowerHudPresent = true;
                 ps.Menu.Open = true;
                 ps.Menu.Tab = AlbwMenuTab::Items;
                 ps.Menu.ShownY = AlbwInv::kTornadoRod;
@@ -11496,36 +11510,105 @@ int main() {
                 ps.Request.X = AlbwInv::kBombs;
                 pi.Seconds = 21.0;
                 pi.Pressed = StarboardCtr::TitleOverlayButton::B;
+                pi.LowerMarkCount = 1U;
+                pi.LowerMarks[0] = {kAlbwProbeMapPicture, 17.0F, -24.0F, 273.0F, 232.0F};
                 const auto equipCloseRes = AlbwMenuHandleInput(ps, pi);
-                Require(!ps.Menu.Open && !ps.WantWorldPause && !equipCloseRes.HideHud &&
+                Require(!ps.Menu.Open && !ps.WantWorldPause && equipCloseRes.HideHud &&
+                            equipCloseRes.BottomLeftAvoidWidth == 0.0F &&
                             ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 5U &&
                             AlbwOverlayVisible(ps) &&
                             AlbwLowerPictureMode(ps) == StarboardCtr::TitleOverlayLowerPicture::Fresh,
-                        "Closing Items with pending equip unpauses guest while holding panel & Fresh lower capture");
+                        "Closing Items with pending equip unpauses guest while holding panel, HideHud, & Fresh lower capture");
                 pi.Seconds = 21.017;
-                pi.Pressed = 0U;
+                pi.Pressed = StarboardCtr::TitleOverlayButton::ZR;
                 const auto waitRes = AlbwMenuHandleInput(ps, pi);
                 Require(ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 5U &&
+                            waitRes.HideHud && waitRes.BottomLeftAvoidWidth == 0.0F &&
                             (waitRes.SwallowButtons & StarboardCtr::TitleOverlayButton::Y) != 0U &&
-                            AlbwOverlayVisible(ps),
-                        "Equip close hold waits for guest slot commit and blocks stale Y/X press");
+                            !ps.Action.Pending && AlbwOverlayVisible(ps),
+                        "Equip close hold waits for guest slot commit, keeps HideHud active, and blocks stale Y/X and minimap zoom");
                 ps.Request.Pending = false;
                 ps.Snapshot.SlotY = AlbwInv::kTornadoRod;
                 pi.Seconds = 21.034;
-                (void)AlbwMenuHandleInput(ps, pi);
+                pi.Pressed = 0U;
+                const auto commitRes = AlbwMenuHandleInput(ps, pi);
                 Require(!ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 5U &&
-                            AlbwOverlayVisible(ps),
-                        "Once guest commits SlotY, equip close hold transitions to 5-frame lower redraw tail");
+                            commitRes.HideHud && AlbwOverlayVisible(ps),
+                        "Once guest commits SlotY, equip close hold transitions to 5-frame lower redraw tail with HideHud active");
                 for (uint8_t rem = 4U; rem >= 1U; --rem) {
                     pi.Seconds += 0.017;
-                    (void)AlbwMenuHandleInput(ps, pi);
-                    Require(ps.Menu.PauseCloseHoldFrames == rem && AlbwOverlayVisible(ps),
-                            "Equip close hold retains panel across lower redraw tail frames");
+                    const auto tailRes = AlbwMenuHandleInput(ps, pi);
+                    const bool expectHideHud = (rem > 1U);
+                    Require(ps.Menu.PauseCloseHoldFrames == rem && AlbwOverlayVisible(ps) &&
+                                tailRes.HideHud == expectHideHud &&
+                                tailRes.BottomLeftAvoidWidth == 0.0F,
+                            "Equip close hold keeps HideHud active through redraw tail and releases only on final 1-frame handoff");
                 }
                 pi.Seconds += 0.017;
-                (void)AlbwMenuHandleInput(ps, pi);
-                Require(ps.Menu.PauseCloseHoldFrames == 0U && !AlbwOverlayVisible(ps),
-                        "Equip close hold lifts cleanly once fresh [Y]/[X] HUD frame is ready");
+                const auto dismissRes = AlbwMenuHandleInput(ps, pi);
+                Require(ps.Menu.PauseCloseHoldFrames == 0U && !dismissRes.HideHud &&
+                            !ps.Menu.MinimapReenterGuard && AlbwMinimapUp(ps),
+                        "Equip close hold lifts cleanly with HUD & minimap restored on dismissal frame");
+                pi.LowerMarkCount = 0U;
+
+                // 1c) Pause menu (Items / Gear / System) suppresses gameplay HUD across all
+                //     three tabs and draws a dark translucent full-viewport backdrop scrim
+                //     plus elevation drop shadow behind the gold-bordered panel.
+                ps = {};
+                ps.Snapshot.PlayerValid = true;
+                ps.Snapshot.World = 9;
+                ps.Snapshot.Hp = 12U;
+                ps.Snapshot.MaxHp = 12U;
+                ps.Snapshot.SmallKeys = 1U;
+                ps.Menu.MinimapEnabled = true;
+                ps.Menu.MapOnLower = true;
+                ps.Menu.LowerHudPresent = true;
+                StarboardCtr::TitleOverlayInput pauseIn{};
+                pauseIn.Seconds = 22.0;
+                pauseIn.LowerHudPresent = true;
+                pauseIn.Pressed = StarboardCtr::TitleOverlayButton::Plus;
+                const auto openItemsRes = AlbwMenuHandleInput(ps, pauseIn);
+                Require(ps.Menu.Open && ps.Menu.Tab == AlbwMenuTab::Items &&
+                            openItemsRes.HideHud && !openItemsRes.SuppressLowerHud &&
+                            openItemsRes.BottomLeftAvoidWidth == 0.0F &&
+                            !AlbwDungeonKeysHudVisible(ps),
+                        "Opening Pause Menu (Items) suppresses gameplay HUD cleanly");
+
+                const AlbwMenuLayout pauseLay =
+                    AlbwComputeMenuLayout(1280.0F, 720.0F, ps.Snapshot.World, AlbwMenuTab::Items);
+                for (const AlbwMenuTab tab : {AlbwMenuTab::Items, AlbwMenuTab::Gear, AlbwMenuTab::System}) {
+                    ps.Menu.Tab = tab;
+                    pauseIn.Seconds += 0.017;
+                    pauseIn.Pressed = 0U;
+                    const auto tabRes = AlbwMenuHandleInput(ps, pauseIn);
+                    Require(tabRes.HideHud && !tabRes.SuppressLowerHud &&
+                                tabRes.BottomLeftAvoidWidth == 0.0F &&
+                                !AlbwDungeonKeysHudVisible(ps),
+                            "Pause Menu suppresses gameplay HUD across Items, Gear, and System tabs");
+                    RecordingCanvas scrimCanvas;
+                    closeProvider.Draw(scrimCanvas, pauseIn.Seconds);
+                    Require(scrimCanvas.FillRecords.size() >= 3U,
+                            "Pause Menu emits full-viewport backdrop scrim, panel drop shadow, and panel fill");
+                    const auto& scrim = scrimCanvas.FillRecords[0];
+                    const uint32_t scrimR = scrim.Colour & 0xFFU;
+                    const uint32_t scrimG = (scrim.Colour >> 8U) & 0xFFU;
+                    const uint32_t scrimB = (scrim.Colour >> 16U) & 0xFFU;
+                    const uint32_t scrimA = (scrim.Colour >> 24U) & 0xFFU;
+                    Require(scrim.Rect.X == 0.0F && scrim.Rect.Y == 0.0F &&
+                                scrim.Rect.W == 1280.0F && scrim.Rect.H == 720.0F &&
+                                scrimR <= 16U && scrimG <= 16U && scrimB <= 16U &&
+                                scrimA >= 160U && scrimA < 255U,
+                            "Pause Menu draws a dark translucent full-viewport backdrop scrim before the panel");
+                    const auto& shadow = scrimCanvas.FillRecords[1];
+                    const auto& panelFill = scrimCanvas.FillRecords[2];
+                    Require(shadow.Rect.W > pauseLay.Panel.W && shadow.Rect.H > pauseLay.Panel.H &&
+                                (shadow.Colour >> 24U) > 0U && (shadow.Colour >> 24U) < 255U &&
+                                std::fabs(panelFill.Rect.X - pauseLay.Panel.X) <= 0.5F &&
+                                std::fabs(panelFill.Rect.Y - pauseLay.Panel.Y) <= 0.5F &&
+                                std::fabs(panelFill.Rect.W - pauseLay.Panel.W) <= 0.5F &&
+                                std::fabs(panelFill.Rect.H - pauseLay.Panel.H) <= 0.5F,
+                            "Pause Menu grounds the gold-bordered panel with a subtle drop shadow after the scrim");
+                }
                 ps = {};
             }
 
