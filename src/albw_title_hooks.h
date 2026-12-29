@@ -1056,7 +1056,7 @@ inline constexpr std::string_view kAlbwWave14EarlySubmitMigrationMarker = ".albw
 //   off), and untouched deko3d_aniso (4 -> 8), strictly preserving custom user
 //   edits.
 // - Wave 14 (.albw_v5_wave14_early_submit): aligns untouched deko3d_early_submit
-//   (0/1/empty -> 64) with SM3DL, MM3D, MSR, and NSMB2 now that Wave 13B-3 caps
+//   (0/1/empty -> 64) with shared engine defaults now that Wave 13B-3 caps
 //   steady-state frames at 1 early kickoff and Wave 14A adds the 3-chunk GPFIFO
 //   safety valve, while strictly preserving custom overrides and post-marker edits.
 // Missing files (including dynamic_resolution=2.5, deko3d_aniso=8,
@@ -1363,7 +1363,7 @@ inline void RegisterTitleHooks() noexcept {
 #endif
     StarboardCtr::SetTitleHooks(h);
     // Seed captured ALBW PICA fragment states into shadercache/ BEFORE
-    // RunSwitchShaderPrecompileIfNeeded() scans the directory so recipe=9
+    // RunSwitchShaderPrecompileIfNeeded() scans the directory so recipe=10
     // precompiles dialogue text combiner shaders ahead of time.
     AlbwSeedExtraFragmentStatesOnSwitch();
 }

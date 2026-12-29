@@ -8417,10 +8417,10 @@ int main() {
                         darkView.find("OCTOBALL_DARK39_MESH") == std::string_view::npos,
                     "FieldDark24 receives real FieldDark23 full fld_u_28 donor instead of FieldDark39");
         }
-        // Verify ALBWLD06 v6 magic header on disk so v5 caches are cleanly invalidated.
+        // Verify ALBWLD07 v7 magic header on disk so v6 caches are cleanly invalidated.
         {
             std::FILE* hfp = std::fopen(cacheTmpPath.c_str(), "rb");
-            Require(hfp != nullptr, "v6 LOD cache file written on cold build");
+            Require(hfp != nullptr, "v7 LOD cache file written on cold build");
             if (hfp != nullptr) {
                 std::array<uint8_t, 12U> hdr{};
                 const size_t n = std::fread(hdr.data(), 1U, hdr.size(), hfp);
@@ -8429,8 +8429,8 @@ int main() {
                                      (static_cast<uint32_t>(hdr[9]) << 8U) |
                                      (static_cast<uint32_t>(hdr[10]) << 16U) |
                                      (static_cast<uint32_t>(hdr[11]) << 24U);
-                Require(n == hdr.size() && std::memcmp(hdr.data(), "ALBWLD06", 8U) == 0 && ver == 6U,
-                        "LOD cache uses ALBWLD06 magic and version 6");
+                Require(n == hdr.size() && std::memcmp(hdr.data(), "ALBWLD07", 8U) == 0 && ver == 7U,
+                        "LOD cache uses ALBWLD07 magic and version 7");
             }
         }
 
@@ -8887,8 +8887,9 @@ int main() {
         const size_t origSize = donorBch.size();
 
         AlbwBchDonorClipParams cp{};
-        Require(cp.BandNorth == 30.0F && cp.BandSouth == 20.0F && cp.BandSide == 34.0F,
-                "Build 8 donor keep box defaults widen to 30N / 20S / 34X");
+        Require(cp.BandNorth == 30.0F && cp.BandSouth == 20.0F && cp.BandSide == 34.0F &&
+                    !cp.SkipShadowMaterials,
+                "Build 8/Wave 24C donor clip params keep 30N/20S/34X and preserve baked shadows by default");
         cp.DonorHalfX = 16.0F;
         cp.DonorHalfZ = 16.0F;
         cp.ViewerHalfX = 16.0F;
@@ -8896,6 +8897,7 @@ int main() {
         cp.RelX = 0.0F;
         cp.RelY = 0.0F;
         cp.RelZ = 32.0F; // south donor
+        cp.SkipShadowMaterials = true; // explicitly exercise dead-BVH shadow-drop path
 
         AlbwBchClipStats st{};
         Require(ClipFieldBchDonorInPlace(donorBch, cp, &st),
@@ -9027,6 +9029,102 @@ int main() {
                     std::equal(treeOrigIdx.begin(), treeOrigIdx.end(),
                                maskSelfBch.begin() + maskOffs.IdxOffs[2][0]),
                 "CoveredSidesMask clamps covered grass+shallow to +16, keeps uncovered West (-19) and non-skirt tree untouched");
+
+        // Wave 24C: Overworld dark vertical cliff band & path/dirt tone shift fixes.
+        //  1) Boundary-anchored exterior skirts (zero strictly-inside vertices) and
+        //     steep downward/vertical straddling cliff drops are discarded rather than
+        //     clamped into razor-sharp dark vertical bands on the 32u border.
+        //  2) Shallow/flat straddling dirt/road/path/sand/soil/tile ground materials are
+        //     kept and clamped flush to +-HalfX / +-HalfZ.
+        //  3) Default SkipShadowMaterials=false preserves interior m_shadow / m_sp_shadow
+        //     baked ambient ground/path shadows while clipping exterior shadow overhangs.
+        {
+            SynthBchOffsets w24DonorOffs{};
+            std::vector<uint8_t> w24Donor = buildSynthBch(
+                {
+                    {"m_shadow", 0U, true, true, {{
+                        {{-4.0F, 0.02F, -10.0F}, {4.0F, 0.02F, -10.0F}, {0.0F, 0.02F, -6.0F}},   // interior shadow -> keep
+                        {{-2.0F, 0.02F, -14.0F}, {2.0F, 0.02F, -14.0F}, {0.0F, 0.02F, -17.5F}},  // shallow straddle -> keep & clamp z=-16
+                        {{-2.0F, 0.02F, -16.0F}, {2.0F, 0.02F, -16.0F}, {0.0F, 0.02F, -18.0F}},  // boundary-anchored exterior -> drop
+                    }}},
+                    {"m_sp_shadow", 0U, true, false, {{
+                        {{-3.0F, 0.02F, -12.0F}, {3.0F, 0.02F, -12.0F}, {0.0F, 0.02F, -8.0F}},   // interior sp_shadow -> keep
+                        {{16.0F, 0.02F, -2.0F}, {16.0F, 0.02F, 2.0F}, {18.0F, 0.02F, 0.0F}},     // boundary-anchored exterior -> drop
+                    }}},
+                    {"m_o_cliffA", 0U, true, false, {{
+                        {{10.0F, 3.0F, -2.0F}, {12.0F, 3.0F, -2.0F}, {11.0F, 3.0F, 2.0F}},       // interior plateau -> keep
+                        {{16.0F, 3.0F, -2.0F}, {16.0F, 3.0F, 2.0F}, {18.0F, 0.0F, 0.0F}},        // boundary-anchored exterior skirt -> DROP
+                        {{15.5F, 3.0F, -2.0F}, {15.5F, 3.0F, 2.0F}, {17.5F, 0.0F, 0.0F}},        // steep downward straddle (dy=3.0 > 0.5) -> DROP
+                        {{15.5F, 3.0F, -2.0F}, {15.5F, 3.0F, 2.0F}, {17.5F, 2.35F, 0.0F}},       // moderate downward straddle (dy=0.65 > 0.5) -> DROP
+                        {{15.5F, 1.0F, -2.0F}, {15.5F, 1.0F, 2.0F}, {17.5F, 1.65F, 0.0F}},       // steep upward ribbon (|dy|=0.65 > 0.5) -> DROP
+                        {{15.0F, 3.0F, -2.0F}, {15.0F, 3.0F, 2.0F}, {17.0F, 2.75F, 0.0F}},       // shallow straddle (dy=0.25 <= 0.5) -> keep & clamp x=16
+                    }}},
+                    {"m_o_dirtPath", 0U, true, false, {{
+                        {{14.5F, 0.0F, -1.0F}, {15.0F, 0.0F, 1.0F}, {17.2F, 0.0F, 0.0F}},        // shallow dirt/path straddle -> keep & clamp x=16
+                        {{16.0F, 0.0F, -1.0F}, {16.0F, 0.0F, 1.0F}, {18.0F, -2.0F, 0.0F}},       // boundary-anchored drop -> DROP
+                    }}},
+                    {"m_o_roadSandSoilTile", 0U, true, false, {{
+                        {{-14.5F, 0.0F, -1.0F}, {-15.0F, 0.0F, 1.0F}, {-17.5F, 0.0F, 0.0F}},     // shallow west road straddle -> keep & clamp x=-16
+                    }}},
+                },
+                1U, w24DonorOffs);
+            AlbwBchDonorClipParams w24Cp{};
+            w24Cp.DonorHalfX = 16.0F;
+            w24Cp.DonorHalfZ = 16.0F;
+            w24Cp.ViewerHalfX = 16.0F;
+            w24Cp.ViewerHalfZ = 16.0F;
+            w24Cp.RelZ = 32.0F;
+            AlbwBchClipStats w24St{};
+            Require(ClipFieldBchDonorInPlace(w24Donor, w24Cp, &w24St),
+                    "Wave 24C donor clipper succeeds with default SkipShadowMaterials=false");
+            const float shMinZ = rdf(w24Donor, w24DonorOffs.L2Offs[0] + 8U) -
+                                 rdf(w24Donor, w24DonorOffs.L2Offs[0] + 20U);
+            const float cliffMaxX = rdf(w24Donor, w24DonorOffs.L2Offs[2] + 0U) +
+                                    rdf(w24Donor, w24DonorOffs.L2Offs[2] + 12U);
+            const float dirtMaxX = rdf(w24Donor, w24DonorOffs.L2Offs[3] + 0U) +
+                                   rdf(w24Donor, w24DonorOffs.L2Offs[3] + 12U);
+            const float roadMinX = rdf(w24Donor, w24DonorOffs.L2Offs[4] + 0U) -
+                                   rdf(w24Donor, w24DonorOffs.L2Offs[4] + 12U);
+            Require(rd32(w24Donor, w24DonorOffs.L3Offs[0] + 4U) == 6U &&
+                        shMinZ >= -16.05F && shMinZ <= -15.95F &&
+                        rd32(w24Donor, w24DonorOffs.L3Offs[1] + 4U) == 3U,
+                    "Default SkipShadowMaterials=false preserves interior m_shadow/m_sp_shadow and clips exterior shadow overhangs flush to cell border");
+            Require(rd32(w24Donor, w24DonorOffs.L3Offs[2] + 4U) == 6U &&
+                        cliffMaxX >= 15.95F && cliffMaxX <= 16.05F,
+                    "Donor clipper discards boundary-anchored and steep straddling cliff drops while keeping shallow straddles flush at +16");
+            Require(rd32(w24Donor, w24DonorOffs.L3Offs[3] + 4U) == 3U &&
+                        dirtMaxX >= 15.95F && dirtMaxX <= 16.05F &&
+                        rd32(w24Donor, w24DonorOffs.L3Offs[4] + 4U) == 3U &&
+                        roadMinX >= -16.05F && roadMinX <= -15.95F,
+                    "Dirt/road/path/sand/soil/tile skirt materials are clipped cleanly at donor seams");
+
+            // Self-skirt clipper with CoveredSidesMask: drops boundary-anchored cliff skirts,
+            // steep downward cliff drops, and covered shadow overhangs while preserving uncovered sides.
+            SynthBchOffsets w24SelfOffs{};
+            std::vector<uint8_t> w24Self = buildSynthBch(
+                {
+                    {"m_o_cliffA", 0U, true, false, {{
+                        {{16.0F, 3.0F, -2.0F}, {16.0F, 3.0F, 2.0F}, {18.5F, 0.0F, 0.0F}},        // covered East boundary-anchored skirt -> DROP
+                        {{15.5F, 3.0F, -2.0F}, {15.5F, 3.0F, 2.0F}, {17.5F, 0.0F, 0.0F}},        // covered East steep drop -> DROP
+                        {{14.5F, 3.0F, -2.0F}, {15.0F, 3.0F, 2.0F}, {17.0F, 2.8F, 0.0F}},        // covered East shallow straddle -> keep & clamp x=16
+                        {{-16.0F, 3.0F, -2.0F}, {-16.0F, 3.0F, 2.0F}, {-18.5F, 0.0F, 0.0F}},     // uncovered West boundary skirt -> KEEP intact
+                    }}},
+                    {"m_shadow", 0U, true, false, {{
+                        {{10.0F, 0.02F, -1.0F}, {12.0F, 0.02F, -1.0F}, {11.0F, 0.02F, 1.0F}},    // interior self shadow -> keep
+                        {{16.0F, 0.02F, -1.0F}, {16.0F, 0.02F, 1.0F}, {18.0F, 0.02F, 0.0F}},     // covered East exterior shadow -> DROP
+                    }}},
+                },
+                1U, w24SelfOffs);
+            AlbwBchSelfSkirtClipParams w24SelfParams{};
+            w24SelfParams.SelfHalfX = 16.0F;
+            w24SelfParams.SelfHalfZ = 16.0F;
+            w24SelfParams.CoveredSidesMask = AlbwBchSelfSkirtClipParams::kCoveredSideEast;
+            AlbwBchClipStats w24SelfSt{};
+            Require(ClipFieldBchSelfSkirtsInPlace(w24Self, w24SelfParams, &w24SelfSt) &&
+                        rd32(w24Self, w24SelfOffs.L3Offs[0] + 4U) == 6U &&
+                        rd32(w24Self, w24SelfOffs.L3Offs[1] + 4U) == 3U,
+                    "Self-skirt clipper drops covered boundary-anchored/steep cliff skirts and exterior shadow overhangs while preserving uncovered West side");
+        }
     }
 
     // Proportional FOV camera zoom keeps LookAtCamera::Pos at vanilla depth (so
@@ -9728,6 +9826,243 @@ int main() {
             sim.Mem.PutF32(gameCamera + 0xB8U, nativeTan);
             sim.Mem.PutF32(lookAt + 0x38U, 25.0F);
             sim.Mem.PutF32(lookAt + 0x44U, 0.0F);
+        }
+
+        // Wave 24C: Overworld zone-boundary continuity, early border-pan stop, Rosso
+        // overworld dialogue zoom rate-limiting, and Kakariko stationary zero-jitter deadbands.
+        {
+            const auto runCamStep = [&](AlbwRuntimeHooks& h, const AlbwRuntimeConfig& c,
+                                        float px, float py, float pz,
+                                        float ax, float ay, float az,
+                                        float fovDeg) -> std::array<float, 3> {
+                sim.Mem.PutF32(gameCamera + 0xE8U, fovDeg);
+                const float halfRad = fovDeg * 0.5F * 3.14159265358979323846F / 180.0F;
+                sim.Mem.PutF32(gameCamera + 0xACU, fovDeg * 3.14159265358979323846F / 180.0F);
+                sim.Mem.PutF32(gameCamera + 0xB0U, std::sin(halfRad));
+                sim.Mem.PutF32(gameCamera + 0xB4U, std::cos(halfRad));
+                sim.Mem.PutF32(gameCamera + 0xB8U, std::tan(halfRad));
+                sim.SetCameraVectors(px, py, pz, ax, ay, az);
+                FakeState wst{};
+                wst.r[0] = lookAt;
+                wst.r[14] = sim.Build.GameCameraUpdateLookAtRetLr;
+                uint32_t wnext = 0U;
+                Require(h.ExecuteHook(AlbwRuntimeHooks::kCameraZoomHookPc, wst, sim.Mem, &wnext),
+                        "Wave 24C overworld camera hook executes");
+                const float outX = sim.Mem.GetF32(lookAt + AlbwRuntimeHooks::kLookAtAtOffset + 0U);
+                const float outZ = sim.Mem.GetF32(lookAt + AlbwRuntimeHooks::kLookAtAtOffset + 8U);
+                const float outTan = sim.Mem.GetF32(gameCamera + 0xB8U);
+                h.Update(sim.Mem, c);
+                return {outX, outZ, outTan};
+            };
+
+            AlbwRuntimeConfig w24Cfg{};
+            w24Cfg.WidescreenFrustumEnabled = true;
+            w24Cfg.CameraDistanceIndex = 4; // Very Far (0.70x)
+
+            // 1) Nominal-grid Area 7 (custom MinZ=-62) -> Area 0 (MaxZ=-64) crossing enters
+            //    mBorderPan smoothly with ZERO 1-frame snap!
+            {
+                AlbwRuntimeHooks hA70{};
+                sim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 7);
+                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 0);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpRemainingOffset, -1);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 0);
+                sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 4U, 0.0F);
+                hA70.Update(sim.Mem, w24Cfg);
+                std::array<float, 3> prev{};
+                for (int f = 0; f < 10; ++f) {
+                    prev = runCamStep(hA70, w24Cfg, -112.0F, 22.0F, -59.5F + 11.5F,
+                                      -112.0F, 0.0F, -59.5F, 24.0F);
+                }
+                // Cross North across the Z=-64 nominal seam from Area 7 into Area 0:
+                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 0);
+                const auto crossF0 = runCamStep(hA70, w24Cfg, -112.0F, 22.0F, -64.5F + 11.5F,
+                                                -112.0F, 0.0F, -64.5F, 24.0F);
+                Require(std::fabs(crossF0[1] - prev[1]) < 0.05F,
+                        "Area 7 (MinZ=-62) -> Area 0 (MaxZ=-64) nominal-grid crossing enters mBorderPan with zero frame-0 snap");
+            }
+
+            // 2) Diagonal / corner crossing (Area 15 -> Area 9 near corner (-64, -32)) enters
+            //    mBorderPan smoothly with ZERO 1-frame snap!
+            {
+                AlbwRuntimeHooks hDiag{};
+                sim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 15);
+                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 0);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpRemainingOffset, -1);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 0);
+                hDiag.Update(sim.Mem, w24Cfg);
+                std::array<float, 3> prev{};
+                for (int f = 0; f < 10; ++f) {
+                    prev = runCamStep(hDiag, w24Cfg, -65.0F, 22.0F, -31.0F + 11.5F,
+                                      -65.0F, 0.0F, -31.0F, 24.0F);
+                }
+                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 9);
+                const auto crossF0 = runCamStep(hDiag, w24Cfg, -63.5F, 22.0F, -32.5F + 11.5F,
+                                                -63.5F, 0.0F, -32.5F, 24.0F);
+                Require(std::hypot(crossF0[0] - prev[0], crossF0[1] - prev[1]) < 0.05F,
+                        "Diagonal corner crossing (Area 15 -> Area 9) enters mBorderPan with zero frame-0 snap");
+            }
+
+            // 3) Early native timer stop inside mBorderPan.UsingNativeTimer (rem jumps to -1
+            //    at MaxU ~ 0.41) must hold CurFinalX/Z and hand off to smooth mEdgeShiftBlending
+            //    instead of snapping u = 1.0F!
+            {
+                AlbwRuntimeHooks hEarly{};
+                sim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 15);
+                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 0);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpRemainingOffset, -1);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 0);
+                hEarly.Update(sim.Mem, w24Cfg);
+                for (int f = 0; f < 10; ++f) {
+                    (void)runCamStep(hEarly, w24Cfg, -66.0F, 22.0F, 16.0F + 11.5F,
+                                     -66.0F, 0.0F, 16.0F, 24.0F);
+                }
+                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 20);
+                sim.Mem.PutF32(gameCamera + AlbwRuntimeHooks::kGameCameraTargetAtOffset + 0U, -48.0F);
+                sim.Mem.PutF32(gameCamera + AlbwRuntimeHooks::kGameCameraTargetAtOffset + 4U, 0.0F);
+                sim.Mem.PutF32(gameCamera + AlbwRuntimeHooks::kGameCameraTargetAtOffset + 8U, 16.0F);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 34);
+                std::array<float, 3> prev{};
+                for (int step = 0; step < 14; ++step) {
+                    sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpRemainingOffset, 33 - step);
+                    const float ax = -65.0F + 0.4F * static_cast<float>(step);
+                    prev = runCamStep(hEarly, w24Cfg, ax, 22.0F, 16.0F + 11.5F, ax, 0.0F, 16.0F, 24.0F);
+                }
+                // Timer aborts early while MaxU ~ 0.41: remAfter becomes -1 with same total=34!
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpRemainingOffset, -1);
+                const float remainingBeforeStop = std::fabs(-48.0F - prev[0]);
+                const auto stopFrame = runCamStep(hEarly, w24Cfg, -59.0F, 22.0F, 16.0F + 11.5F,
+                                                  -59.0F, 0.0F, 16.0F, 24.0F);
+                const auto blendFrame1 = runCamStep(hEarly, w24Cfg, -58.8F, 22.0F, 16.0F + 11.5F,
+                                                    -58.8F, 0.0F, 16.0F, 24.0F);
+                const float blendStep1 = blendFrame1[0] - stopFrame[0];
+                Require(remainingBeforeStop > 10.0F &&
+                            std::fabs(stopFrame[0] - prev[0]) < 0.05F &&
+                            blendStep1 > 0.15F * remainingBeforeStop &&
+                            blendStep1 < 0.35F * remainingBeforeStop,
+                        "Early native timer stop inside mBorderPan preserves CurFinal and glides smoothly without snapping u=1.0F");
+            }
+
+            // 3b) Universal non-cut continuity guard: even when an area/zone jump is NOT
+            //     handled by mBorderPan (e.g. during an active event where border pan is
+            //     suppressed) while camAt itself moves smoothly (< 1.5u), the continuity
+            //     guard seeds mSmoothEdgeShift and blends smoothly instead of snapping 100%!
+            {
+                AlbwRuntimeHooks hGuard{};
+                sim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 15);
+                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 1);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpRemainingOffset, -1);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 0);
+                hGuard.Update(sim.Mem, w24Cfg);
+                std::array<float, 3> prev{};
+                for (int f = 0; f < 10; ++f) {
+                    prev = runCamStep(hGuard, w24Cfg, -65.0F, 22.0F, 16.0F + 11.5F,
+                                      -65.0F, 0.0F, 16.0F, 24.0F);
+                }
+                // Area switches A15 -> A20 while cutsceneEventActive==1 suppresses mBorderPan,
+                // yet camAt only moves 0.2u across X=-64 (origCamStep = 0.2 < 1.5):
+                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 20);
+                const float desiredJump = std::fabs(-48.0F - prev[0]);
+                const auto guardFrame1 = runCamStep(hGuard, w24Cfg, -64.8F, 22.0F, 16.0F + 11.5F,
+                                                    -64.8F, 0.0F, 16.0F, 24.0F);
+                const float guardStep1 = std::fabs(guardFrame1[0] - prev[0]);
+                Require(desiredJump > 10.0F &&
+                            guardStep1 > 0.15F * desiredJump &&
+                            guardStep1 < 0.35F * desiredJump,
+                        "Universal non-cut continuity guard intercepts unhandled clamp jumps and blends smoothly");
+            }
+
+            // 4) Rosso overworld narrow tile (Area 1 [-64,-32]x[-128,-96]) dialogue exit
+            //    zoom-out rate-limits mSmoothDistScale to <= 0.035F/frame with zero 1-frame spike.
+            {
+                AlbwRuntimeHooks hRossoOw{};
+                sim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 1);
+                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 1);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpRemainingOffset, -1);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 0);
+                hRossoOw.Update(sim.Mem, w24Cfg);
+                // Dialogue close-up fits at full Very Far (0.70x -> distScale=1.4286)
+                for (int f = 0; f < 10; ++f) {
+                    (void)runCamStep(hRossoOw, w24Cfg, -48.0F, 12.0F, -112.0F + 6.0F,
+                                     -48.0F, 0.0F, -112.0F, 20.0F);
+                }
+                float prevDist = hRossoOw.SmoothDistScale();
+                Require(prevDist > 1.40F, "Rosso overworld dialogue close-up starts at 0.70x");
+                // Sudden dialogue exit zooms native camera wide (nativeSpanDelta > 0.02F)
+                // where narrow tile requires tighter safeZoom: step MUST stay <= 0.035F/frame!
+                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 0);
+                float maxDistStep = 0.0F;
+                for (int f = 0; f < 25; ++f) {
+                    (void)runCamStep(hRossoOw, w24Cfg, -48.0F, 30.0F, -112.0F + 15.0F,
+                                     -48.0F, 0.0F, -112.0F, 26.0F);
+                    const float curDist = hRossoOw.SmoothDistScale();
+                    maxDistStep = std::max(maxDistStep, std::fabs(curDist - prevDist));
+                    prevDist = curDist;
+                }
+                Require(maxDistStep <= AlbwRuntimeHooks::kMaxZoomStepPerFrame + 1.0e-4F &&
+                            prevDist < 1.30F,
+                        "Rosso overworld dialogue exit rate-limits distScale <= 0.035F/frame with zero single-frame zoom spike");
+            }
+
+            // 5) Kakariko stationary camera deadband + ground-Y hysteresis: standing near
+            //    Kakariko West outer perimeter (X=-121.5, active safeZoom bisection + shift)
+            //    with +-0.0018F playerY jitter and +-0.00004F camAt jitter produces strictly
+            //    ZERO subpixel camera oscillation!
+            {
+                AlbwRuntimeHooks hKak{};
+                sim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 0U);
+                sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 15);
+                sim.Mem.PutS32(SyntheticAlbw::kEventMgr + AlbwRuntimeHooks::kEventMgrActiveCountOffset, 0);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpRemainingOffset, -1);
+                sim.Mem.PutS32(gameCamera + AlbwRuntimeHooks::kGameCameraInterpTotalOffset, 0);
+                sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 0U, -121.5F);
+                sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 4U, 0.0F);
+                sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 8U, 0.0F);
+                hKak.Update(sim.Mem, w24Cfg);
+                for (int f = 0; f < 50; ++f) {
+                    (void)runCamStep(hKak, w24Cfg, -121.5F, 25.0F, 3.0F, -121.5F, 0.0F, 0.0F, 20.0F);
+                }
+                const float settledDist = hKak.SmoothDistScale();
+                const float settledShiftX = hKak.SmoothEdgeShiftX();
+                const float settledShiftZ = hKak.SmoothEdgeShiftZ();
+                float maxDistJitter = 0.0F;
+                float maxShiftJitter = 0.0F;
+                for (int f = 0; f < 30; ++f) {
+                    const float sign = ((f & 1) == 0) ? 1.0F : -1.0F;
+                    sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 4U,
+                                   0.0018F * sign);
+                    const float ax = -121.5F + 0.00004F * sign;
+                    (void)runCamStep(hKak, w24Cfg, ax, 25.0F, 3.0F, ax, 0.0F, 0.0F, 20.0F);
+                    maxDistJitter = std::max(maxDistJitter, std::fabs(hKak.SmoothDistScale() - settledDist));
+                    maxShiftJitter = std::max(
+                        maxShiftJitter,
+                        std::hypot(hKak.SmoothEdgeShiftX() - settledShiftX,
+                                   hKak.SmoothEdgeShiftZ() - settledShiftZ));
+                }
+                Require(maxDistJitter == 0.0F && maxShiftJitter == 0.0F,
+                        "Kakariko stationary camera produces strictly zero subpixel zoom or shift oscillation under terrain/camAt micro-jitter");
+                // Restore playerY=0.
+                sim.Mem.PutF32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataPositionOffset + 4U, 0.0F);
+            }
+
+            // Restore test camera defaults (fovy=20, A17, pos/at=(0,0,0)).
+            sim.Mem.PutF32(gameCamera + 0xE8U, 20.0F);
+            sim.Mem.PutF32(gameCamera + 0xACU, 20.0F * 3.14159265358979323846F / 180.0F);
+            sim.Mem.PutF32(gameCamera + 0xB0U, std::sin(10.0F * 3.14159265358979323846F / 180.0F));
+            sim.Mem.PutF32(gameCamera + 0xB4U, std::cos(10.0F * 3.14159265358979323846F / 180.0F));
+            sim.Mem.PutF32(gameCamera + 0xB8U, nativeTan);
+            sim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 17);
+            sim.Mem.PutF32(lookAt + 0x34U, 0.0F);
+            sim.Mem.PutF32(lookAt + 0x38U, 25.0F);
+            sim.Mem.PutF32(lookAt + 0x3CU, 3.0F);
+            sim.Mem.PutF32(lookAt + 0x40U, 0.0F);
+            sim.Mem.PutF32(lookAt + 0x44U, 0.0F);
+            sim.Mem.PutF32(lookAt + 0x48U, 0.0F);
         }
 
         // Verify Lost Woods (FieldLight1, A00) stays pure 0.70x at center (-96,-96),
@@ -11143,8 +11478,8 @@ int main() {
                         "PauseCloseHoldFrames expires cleanly on the next frame once fresh HUD frame presents");
 
                 // 1b) Closing Items right after equipping a new item holds the panel across
-                //     the guest slot commit + 2 fresh lower-screen redraw frames so the old
-                //     [Y]/[X] item icon never flashes for 1 frame after unpausing.
+                //     the guest slot commit + 5 fresh lower-screen redraw frames so the old
+                //     [Y]/[X] item icon never flashes for 1-2 frames after unpausing.
                 ps = {};
                 ps.Snapshot.PlayerValid = true;
                 ps.Snapshot.World = 0;
@@ -11163,14 +11498,14 @@ int main() {
                 pi.Pressed = StarboardCtr::TitleOverlayButton::B;
                 const auto equipCloseRes = AlbwMenuHandleInput(ps, pi);
                 Require(!ps.Menu.Open && !ps.WantWorldPause && !equipCloseRes.HideHud &&
-                            ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 2U &&
+                            ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 5U &&
                             AlbwOverlayVisible(ps) &&
                             AlbwLowerPictureMode(ps) == StarboardCtr::TitleOverlayLowerPicture::Fresh,
                         "Closing Items with pending equip unpauses guest while holding panel & Fresh lower capture");
                 pi.Seconds = 21.017;
                 pi.Pressed = 0U;
                 const auto waitRes = AlbwMenuHandleInput(ps, pi);
-                Require(ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 2U &&
+                Require(ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 5U &&
                             (waitRes.SwallowButtons & StarboardCtr::TitleOverlayButton::Y) != 0U &&
                             AlbwOverlayVisible(ps),
                         "Equip close hold waits for guest slot commit and blocks stale Y/X press");
@@ -11178,14 +11513,16 @@ int main() {
                 ps.Snapshot.SlotY = AlbwInv::kTornadoRod;
                 pi.Seconds = 21.034;
                 (void)AlbwMenuHandleInput(ps, pi);
-                Require(!ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 2U &&
+                Require(!ps.Menu.PauseCloseWaitForEquip && ps.Menu.PauseCloseHoldFrames == 5U &&
                             AlbwOverlayVisible(ps),
-                        "Once guest commits SlotY, equip close hold transitions to 2-frame lower redraw tail");
-                pi.Seconds = 21.051;
-                (void)AlbwMenuHandleInput(ps, pi);
-                Require(ps.Menu.PauseCloseHoldFrames == 1U && AlbwOverlayVisible(ps),
-                        "Equip close hold retains panel across redraw frame 1");
-                pi.Seconds = 21.068;
+                        "Once guest commits SlotY, equip close hold transitions to 5-frame lower redraw tail");
+                for (uint8_t rem = 4U; rem >= 1U; --rem) {
+                    pi.Seconds += 0.017;
+                    (void)AlbwMenuHandleInput(ps, pi);
+                    Require(ps.Menu.PauseCloseHoldFrames == rem && AlbwOverlayVisible(ps),
+                            "Equip close hold retains panel across lower redraw tail frames");
+                }
+                pi.Seconds += 0.017;
                 (void)AlbwMenuHandleInput(ps, pi);
                 Require(ps.Menu.PauseCloseHoldFrames == 0U && !AlbwOverlayVisible(ps),
                         "Equip close hold lifts cleanly once fresh [Y]/[X] HUD frame is ready");
@@ -13290,6 +13627,72 @@ int main() {
                 }
                 Require(hWake.SmoothDistScale() > 1.24F && hWake.SmoothEdgeShiftZ() > 0.5F,
                         "Settled IndoorW2_A0 gameplay reaches zoomed-out indoor framing with north clamp");
+            }
+
+            // (g2) Non-Link's-House indoor stage (e.g. Rosso's House IndoorW2_A4) during NPC
+            //      dialogue (IsSpecialCameraState == true) must NOT slam safeZoom = 1.0F or
+            //      clear mIndoorHasLastOrigCamAt; holds indoor floor smoothly and exits with
+            //      rate-limited zoom (<= 0.035F/frame) and zero 1-frame snap!
+            lim.Mem.PutU32(kCamLimitMgr + AlbwRuntimeHooks::kCameraLimitAreaMgrCountOffset, 1U);
+            lim.Mem.PutU8(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrWorldOffset, 2U);
+            lim.Mem.PutS32(SyntheticAlbw::kStageMgr + AlbwRuntimeHooks::kStageMgrAreaOffset, 4);
+            writeBox(0U, kBox0, kActor0, 0.0F, 0.0F, -8.0F, 8.0F, -10.0F, 10.0F);
+            {
+                AlbwRuntimeHooks hRosso{};
+                lim.Mem.PutU32(SyntheticAlbw::kCameraStateMgr +
+                                   AlbwRuntimeHooks::kCameraStateMgrCurrentOffset,
+                               0x0A001000U); // normal gameplay state
+                auto stepRossoCam = [&](float px, float py, float pz, float ax, float ay, float az) {
+                    hRosso.Update(lim.Mem, vfCfg);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 0U, px);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 4U, py);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtPosOffset + 8U, pz);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 0U, ax);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 4U, ay);
+                    lim.Mem.PutF32(SyntheticAlbw::kLookAtCamera + AlbwRuntimeHooks::kLookAtAtOffset + 8U, az);
+                    lim.Mem.PutF32(SyntheticAlbw::kGameCamera + AlbwRuntimeHooks::kGameCameraFovyDegOffset, 20.0F);
+                    FakeState st{};
+                    st.r[0] = SyntheticAlbw::kLookAtCamera;
+                    st.r[14] = euB.GameCameraUpdateLookAtRetLr;
+                    uint32_t nextPc = 0U;
+                    Require(hRosso.ExecuteHook(AlbwRuntimeHooks::kCameraZoomHookPc, st, lim.Mem, &nextPc),
+                            "Rosso indoor camera hook executes");
+                };
+                for (int f = 0; f < 10; ++f) {
+                    stepRossoCam(0.0F, 20.0F, 6.0F, 0.0F, 0.0F, 0.0F);
+                }
+                const float preDlgScale = hRosso.SmoothDistScale();
+                Require(preDlgScale > 1.35F, "Rosso's House gameplay settles at spacious Very Far indoor zoom");
+
+                // Enter NPC dialogue special camera in Rosso's House (IndoorW2_A4):
+                // MUST NOT slam to 1.0x and per-frame distScale step stays <= 0.035F!
+                lim.Mem.PutU32(SyntheticAlbw::kCameraStateMgr +
+                                   AlbwRuntimeHooks::kCameraStateMgrCurrentOffset,
+                               0x0A009999U);
+                float prevS = preDlgScale;
+                float maxEnterStep = 0.0F;
+                for (int f = 0; f < 20; ++f) {
+                    stepRossoCam(0.0F, 18.0F, 5.0F, 0.0F, 0.0F, -0.5F);
+                    const float curS = hRosso.SmoothDistScale();
+                    maxEnterStep = std::max(maxEnterStep, std::fabs(curS - prevS));
+                    prevS = curS;
+                }
+                Require(prevS > 1.20F && maxEnterStep <= AlbwRuntimeHooks::kMaxZoomStepPerFrame + 1.0e-4F,
+                        "Rosso's House NPC dialogue does not slam safeZoom to 1.0x and rate-limits zoom transitions");
+
+                // Exit NPC dialogue: per-frame distScale step stays <= 0.035F and smoothly returns!
+                lim.Mem.PutU32(SyntheticAlbw::kCameraStateMgr +
+                                   AlbwRuntimeHooks::kCameraStateMgrCurrentOffset,
+                               0x0A001000U);
+                float maxExitStep = 0.0F;
+                for (int f = 0; f < 25; ++f) {
+                    stepRossoCam(0.0F, 20.0F, 6.0F, 0.0F, 0.0F, 0.0F);
+                    const float curS = hRosso.SmoothDistScale();
+                    maxExitStep = std::max(maxExitStep, std::fabs(curS - prevS));
+                    prevS = curS;
+                }
+                Require(prevS > 1.35F && maxExitStep <= AlbwRuntimeHooks::kMaxZoomStepPerFrame + 1.0e-4F,
+                        "Exiting Rosso's House NPC dialogue eases zoom smoothly without single-frame spike");
             }
 
             // (h) Fail-closed when CameraLimitAreaBox::vtable[3] instruction check fails -> indoor falls back to 0.80x.

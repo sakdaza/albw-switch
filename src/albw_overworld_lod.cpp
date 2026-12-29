@@ -26,18 +26,19 @@ constexpr uint32_t kSarcEntryAlign = 128U;
 // For all 68 lowland (non-VR) overworld areas, mount full-detail 1-hop
 // (cardinal + diagonal) neighbour BCHs processed in-place by the zero-slice
 // Build 8 BCH pruner:
-//   - Whole-mesh shadow drop (m_shadow / m_sp_shadow)
+//   - Preserves baked ambient shadow meshes (m_shadow / m_sp_shadow) clipped
+//     flush to cell half-spaces so paths/dirt stay tone-continuous across seams
 //   - O(1) L2-BVH asymmetric whole-L3-chunk AABB pruning (30N / 20S / 34X
 //     outside viewer cell), eliminating unreachable chunks while covering the
 //     full 0.70x 16:9 frustum (including FL19/22 -> FL20 and FL8 -> FL1)
 //   - Dead-mesh BVH collapse (c1/c2 -> 1 degenerate leaf) so H3D skips 64-255
 //     dead nodes per dropped mesh during world cull-box allocation & update
 //   - 0% triangle or vertex mutation on non-skirt materials (trees, fences,
-//     houses, props stay 100% intact)
-//   - Two-pass all-3-vertices-outside drop + in-place float32 VBO (x,z) clamp
-//     on terrain/wall/water skirt materials only (zero overhangs, zero double-
-//     blended water rectangles, zero blue holes)
-//   - Clean skirt-only self-BCH clamp on fully covered 1-hop neighbour sides
+//     houses, props stay 100% intact, including shared-VBO vertex protection)
+//   - Two-pass skirt/shadow clipping: drops zero-strictly-inside boundary skirts
+//     and steep downward/vertical straddling cliff drops, then clamps only
+//     shallow/flat straddling float32 VBO vertices flush to cell borders
+//   - Clean skirt/shadow self-BCH clip on fully covered 1-hop neighbour sides
 //     only (West=1, East=2, North=4, South=8), 0% mutation on non-skirt meshes
 //   - The 4 northern castle viewers (FieldLight11/12, FieldDark11/12) mount
 //     clamped fld_o_1B_low / fld_u_1B_low so castle superstructures never block
@@ -50,8 +51,8 @@ constexpr float kDonorAntiZFightDy = -0.015F;
 constexpr uint32_t kExtraFlagClipDonorFull = 1U;
 constexpr size_t kSzsHeaderProbeBytes = 8192U;
 constexpr size_t kSzsHeaderDecompProbeBytes = 4096U;
-constexpr std::array<uint8_t, 8U> kLodCacheMagic{'A', 'L', 'B', 'W', 'L', 'D', '0', '6'};
-constexpr uint32_t kLodCacheVersion = 6U;
+constexpr std::array<uint8_t, 8U> kLodCacheMagic{'A', 'L', 'B', 'W', 'L', 'D', '0', '7'};
+constexpr uint32_t kLodCacheVersion = 7U;
 constexpr uint32_t kLodCacheFlagYaz0 = 1U;
 constexpr size_t kLodCacheHeaderSize = 32U;
 constexpr size_t kLodCacheMaxFileBytes = 16U << 20U;
@@ -891,8 +892,16 @@ uint32_t PatchBchSubMeshDrawCount(const BchView& view, std::span<uint8_t> bch,
 }
 
 [[nodiscard]] bool IsDonorTerrainSkirtMaterial(std::string_view mat) noexcept {
+    if (mat.find("Tree") != std::string_view::npos ||
+        mat.find("flower") != std::string_view::npos ||
+        mat.find("weed") != std::string_view::npos ||
+        mat.find("fence") != std::string_view::npos ||
+        mat.find("house") != std::string_view::npos) {
+        return false;
+    }
     static constexpr std::string_view kSkirtSubstrs[] = {
         "ground", "grass", "cliff", "slice",
+        "dirt", "road", "path", "sand", "soil", "tile", "floor",
         "water", "shallow",
         "caswall", "casedge", "casroof", "castlehyrule", "casfioor",
         "east_tile", "dark_wall", "dark_tile", "dark_vine",
@@ -906,17 +915,79 @@ uint32_t PatchBchSubMeshDrawCount(const BchView& view, std::span<uint8_t> bch,
     return false;
 }
 
-inline void WriteBchVertexPosXZFloat32(std::span<uint8_t> data,
-                                       const BchMeshVertexLayout& vl,
-                                       uint32_t vi, float x, float z) noexcept {
-    const uint64_t base =
-        static_cast<uint64_t>(vl.VboOff) + static_cast<uint64_t>(vi) * vl.Stride + vl.PosAttrOff;
-    if (base + 12ULL > data.size()) {
+struct PendingVboClamp {
+    uint64_t PosByteOff = 0ULL;
+    float Cx = 0.0F;
+    float Cz = 0.0F;
+};
+
+[[nodiscard]] inline uint64_t CalcBchVertexPosByteOff(const BchMeshVertexLayout& vl,
+                                                      uint32_t vi) noexcept {
+    return static_cast<uint64_t>(vl.VboOff) + static_cast<uint64_t>(vi) * vl.Stride +
+           vl.PosAttrOff;
+}
+
+inline void ApplyPendingBchVboClamps(std::span<uint8_t> data,
+                                     std::vector<PendingVboClamp>& pending) noexcept {
+    if (pending.empty()) {
         return;
     }
-    const size_t p = static_cast<size_t>(base);
-    WriteLeFloatSpanAt(data, p, x);
-    WriteLeFloatSpanAt(data, p + 8U, z);
+    std::sort(pending.begin(), pending.end(),
+              [](const PendingVboClamp& a, const PendingVboClamp& b) noexcept {
+                  return a.PosByteOff < b.PosByteOff;
+              });
+    uint64_t lastOff = ~0ULL;
+    for (const auto& pc : pending) {
+        if (pc.PosByteOff == lastOff || pc.PosByteOff + 12ULL > data.size()) {
+            continue;
+        }
+        lastOff = pc.PosByteOff;
+        const size_t p = static_cast<size_t>(pc.PosByteOff);
+        WriteLeFloatSpanAt(data, p, pc.Cx);
+        WriteLeFloatSpanAt(data, p + 8U, pc.Cz);
+    }
+}
+
+[[nodiscard]] inline bool ShouldDropStraddlingSkirtTri(
+    const float y[3],
+    const bool out[3],
+    const uint16_t idx[3],
+    bool canClampVbo,
+    const BchMeshVertexLayout& vl,
+    const std::unordered_set<uint64_t>& protectedVertPosOffs) noexcept {
+    float minInY = 1.0e9F;
+    float maxInY = -1.0e9F;
+    for (int k = 0; k < 3; ++k) {
+        if (!out[k]) {
+            minInY = std::min(minInY, y[k]);
+            maxInY = std::max(maxInY, y[k]);
+        }
+    }
+    constexpr float kMaxClampVertSpanY = 0.5F;
+    for (int k = 0; k < 3; ++k) {
+        if (!out[k]) {
+            continue;
+        }
+        if (canClampVbo && !protectedVertPosOffs.empty() &&
+            protectedVertPosOffs.contains(CalcBchVertexPosByteOff(vl, idx[k]))) {
+            return true;
+        }
+        const float downDrop = minInY - y[k];
+        const float upRise = y[k] - maxInY;
+        if (std::max(downDrop, upRise) > kMaxClampVertSpanY) {
+            return true;
+        }
+        float minAbsDyToIn = 1.0e9F;
+        for (int a = 0; a < 3; ++a) {
+            if (!out[a]) {
+                minAbsDyToIn = std::min(minAbsDyToIn, std::fabs(y[a] - y[k]));
+            }
+        }
+        if (minAbsDyToIn > kMaxClampVertSpanY) {
+            return true;
+        }
+    }
+    return false;
 }
 
 [[nodiscard]] float SurfaceMedianHeight(std::vector<float>& vals) noexcept {
@@ -1559,6 +1630,7 @@ bool SynthesizeMergedSzs(const StarboardCtr::TitleRomFsReadRangeFn& readBaseRang
             cp.RelX = extra.RelX;
             cp.RelY = extra.RelY;
             cp.RelZ = extra.RelZ;
+            cp.SkipShadowMaterials = false;
             (void)ClipFieldBchDonorInPlace(payload, cp);
         }
         const auto it = std::find_if(merged.begin(), merged.end(),
@@ -3016,7 +3088,9 @@ bool ClipFieldBchDonorInPlace(std::span<uint8_t> bch,
     std::vector<BBox> nodeBoxes;
     std::vector<uint32_t> nodeTotalMeshes;
     std::vector<uint32_t> nodeLiveMeshes;
-    std::vector<uint16_t> vertsToClamp;
+    std::vector<PendingVboClamp> pendingClamps;
+    std::unordered_set<uint32_t> skirtVboOffs;
+    std::unordered_set<uint64_t> protectedVertPosOffs;
 
     for (uint32_t mIdx = 0U; mIdx < modelCount; ++mIdx) {
         uint32_t mo = 0U;
@@ -3055,6 +3129,77 @@ bool ClipFieldBchDonorInPlace(std::span<uint8_t> bch,
         view.ReadPatriciaNames(matTree, matc, matNames);
         nodeTotalMeshes.assign(nodec, 0U);
         nodeLiveMeshes.assign(nodec, 0U);
+        pendingClamps.clear();
+        skirtVboOffs.clear();
+        protectedVertPosOffs.clear();
+
+        // Collect VBOs used by skirt/shadow meshes and protect every vertex
+        // referenced by any non-skirt mesh sharing the same VBO.
+        for (uint32_t mi = 0U; mi < meshc; ++mi) {
+            const uint32_t eo = meshp + mi * 0x38U;
+            if (static_cast<uint64_t>(eo) + 0x38ULL > bch.size()) {
+                return false;
+            }
+            const uint16_t matIdx = ReadLe16(bch, eo);
+            const std::string_view matName = (matIdx < matNames.size()) ? matNames[matIdx] : std::string_view{};
+            const bool isShadow = IsDonorShadowMaterial(matName);
+            if ((params.SkipShadowMaterials && isShadow) ||
+                (!IsDonorTerrainSkirtMaterial(matName) && !isShadow)) {
+                continue;
+            }
+            uint32_t encp = 0U;
+            (void)view.ResolvePtr(eo + 8U, encp);
+            const uint32_t encw = ReadLe32(bch, eo + 12U);
+            BchMeshVertexLayout vl{};
+            if (DecodeBchMeshEnc(view, encp, encw, vl) && vl.PosType == 3U) {
+                skirtVboOffs.insert(vl.VboOff);
+            }
+        }
+        if (!skirtVboOffs.empty() && cullp != 0U) {
+            for (uint32_t mi = 0U; mi < meshc && mi < cullc; ++mi) {
+                const uint32_t eo = meshp + mi * 0x38U;
+                const uint32_t co = cullp + mi * 28U;
+                if (static_cast<uint64_t>(co) + 28ULL > bch.size()) {
+                    break;
+                }
+                const uint16_t matIdx = ReadLe16(bch, eo);
+                const std::string_view matName = (matIdx < matNames.size()) ? matNames[matIdx] : std::string_view{};
+                if (IsDonorTerrainSkirtMaterial(matName) || IsDonorShadowMaterial(matName)) {
+                    continue;
+                }
+                uint32_t encp = 0U;
+                (void)view.ResolvePtr(eo + 8U, encp);
+                const uint32_t encw = ReadLe32(bch, eo + 12U);
+                BchMeshVertexLayout vl{};
+                if (!DecodeBchMeshEnc(view, encp, encw, vl) || !skirtVboOffs.contains(vl.VboOff)) {
+                    continue;
+                }
+                uint32_t p3 = 0U;
+                (void)view.ResolvePtr(co + 16U, p3);
+                const uint32_t c3 = ReadLe32(bch, co + 20U);
+                if (p3 == 0U || static_cast<uint64_t>(p3) + static_cast<uint64_t>(c3) * 8ULL > bch.size()) {
+                    continue;
+                }
+                for (uint32_t j = 0U; j < c3; ++j) {
+                    bool isU16 = false;
+                    uint32_t idxOff = 0U;
+                    if (!view.ResolvePtr(p3 + j * 8U, idxOff, &isU16)) {
+                        continue;
+                    }
+                    const uint32_t cnt = ReadLe32(bch, p3 + j * 8U + 4U);
+                    const uint32_t elemSz = isU16 ? 2U : 1U;
+                    if (static_cast<uint64_t>(idxOff) + static_cast<uint64_t>(cnt) * elemSz > bch.size()) {
+                        continue;
+                    }
+                    for (uint32_t k = 0U; k < cnt; ++k) {
+                        const uint16_t vi =
+                            isU16 ? ReadLe16(bch, idxOff + static_cast<size_t>(k) * 2U)
+                                  : static_cast<uint16_t>(bch[idxOff + k]);
+                        protectedVertPosOffs.insert(CalcBchVertexPosByteOff(vl, vi));
+                    }
+                }
+            }
+        }
 
         for (uint32_t mi = 0U; mi < meshc; ++mi) {
             const uint32_t eo = meshp + mi * 0x38U;
@@ -3120,7 +3265,7 @@ bool ClipFieldBchDonorInPlace(std::span<uint8_t> bch,
                 }
             }
 
-            const bool isSkirt = IsDonorTerrainSkirtMaterial(matName);
+            const bool isSkirt = IsDonorTerrainSkirtMaterial(matName) || IsDonorShadowMaterial(matName);
             chunkInKeepBox.assign(c3, 1U);
             origChunkBoxes.assign(c3, BBox{});
             bool anyChunkFromBvh = false;
@@ -3182,7 +3327,6 @@ bool ClipFieldBchDonorInPlace(std::span<uint8_t> bch,
             BBox meshBox{};
             uint32_t meshOrigTris = 0U;
             uint32_t meshKeptTris = 0U;
-            vertsToClamp.clear();
 
             for (uint32_t j = 0U; j < c3; ++j) {
                 const uint32_t l3Off = p3 + j * 8U;
@@ -3285,16 +3429,41 @@ bool ClipFieldBchDonorInPlace(std::span<uint8_t> bch,
                         !ReadBchVertexPos(bch, vl, i2, x2, y2, z2)) {
                         continue;
                     }
+                    constexpr float kInsideMargin = 0.05F;
                     const bool o0 = isVertOutsideDonor(x0, z0);
                     const bool o1 = isVertOutsideDonor(x1, z1);
                     const bool o2 = isVertOutsideDonor(x2, z2);
-                    if (o0 && o1 && o2) {
+                    const float triMinX = std::min({x0, x1, x2});
+                    const float triMaxX = std::max({x0, x1, x2});
+                    const float triMinZ = std::min({z0, z1, z2});
+                    const float triMaxZ = std::max({z0, z1, z2});
+                    const bool noVertStrictlyInside =
+                        (triMinX >= params.DonorHalfX - kInsideMargin) ||
+                        (triMaxX <= -params.DonorHalfX + kInsideMargin) ||
+                        (triMinZ >= params.DonorHalfZ - kInsideMargin) ||
+                        (triMaxZ <= -params.DonorHalfZ + kInsideMargin);
+                    if ((o0 && o1 && o2) || noVertStrictlyInside) {
                         continue;
                     }
-                    if (canClampVbo) {
-                        if (o0) vertsToClamp.push_back(i0);
-                        if (o1) vertsToClamp.push_back(i1);
-                        if (o2) vertsToClamp.push_back(i2);
+                    const float cx0 = canClampVbo ? std::clamp(x0, -params.DonorHalfX, params.DonorHalfX) : x0;
+                    const float cz0 = canClampVbo ? std::clamp(z0, -params.DonorHalfZ, params.DonorHalfZ) : z0;
+                    const float cx1 = canClampVbo ? std::clamp(x1, -params.DonorHalfX, params.DonorHalfX) : x1;
+                    const float cz1 = canClampVbo ? std::clamp(z1, -params.DonorHalfZ, params.DonorHalfZ) : z1;
+                    const float cx2 = canClampVbo ? std::clamp(x2, -params.DonorHalfX, params.DonorHalfX) : x2;
+                    const float cz2 = canClampVbo ? std::clamp(z2, -params.DonorHalfZ, params.DonorHalfZ) : z2;
+                    if (o0 || o1 || o2) {
+                        const float ty[3]{y0, y1, y2};
+                        const bool tout[3]{o0, o1, o2};
+                        const uint16_t tidx[3]{i0, i1, i2};
+                        if (ShouldDropStraddlingSkirtTri(ty, tout, tidx, canClampVbo, vl,
+                                                         protectedVertPosOffs)) {
+                            continue;
+                        }
+                        if (canClampVbo) {
+                            if (o0) pendingClamps.push_back({CalcBchVertexPosByteOff(vl, i0), cx0, cz0});
+                            if (o1) pendingClamps.push_back({CalcBchVertexPosByteOff(vl, i1), cx1, cz1});
+                            if (o2) pendingClamps.push_back({CalcBchVertexPosByteOff(vl, i2), cx2, cz2});
+                        }
                     }
                     if (writeTri == 0U) {
                         padIdx = i0;
@@ -3312,12 +3481,6 @@ bool ClipFieldBchDonorInPlace(std::span<uint8_t> bch,
                             bch[dst + 2U] = static_cast<uint8_t>(i2);
                         }
                     }
-                    const float cx0 = canClampVbo ? std::clamp(x0, -params.DonorHalfX, params.DonorHalfX) : x0;
-                    const float cz0 = canClampVbo ? std::clamp(z0, -params.DonorHalfZ, params.DonorHalfZ) : z0;
-                    const float cx1 = canClampVbo ? std::clamp(x1, -params.DonorHalfX, params.DonorHalfX) : x1;
-                    const float cz1 = canClampVbo ? std::clamp(z1, -params.DonorHalfZ, params.DonorHalfZ) : z1;
-                    const float cx2 = canClampVbo ? std::clamp(x2, -params.DonorHalfX, params.DonorHalfX) : x2;
-                    const float cz2 = canClampVbo ? std::clamp(z2, -params.DonorHalfZ, params.DonorHalfZ) : z2;
                     cb.Expand(cx0, y0, cz0);
                     cb.Expand(cx1, y1, cz1);
                     cb.Expand(cx2, y2, cz2);
@@ -3342,23 +3505,6 @@ bool ClipFieldBchDonorInPlace(std::span<uint8_t> bch,
                     ++stats.LiveChunks;
                     meshKeptTris += writeTri;
                     meshBox.Union(cb);
-                }
-            }
-
-            // Pass 2: clamp surviving straddling skirt vertices in-place in the
-            // mesh's dedicated float32 VBO so zero terrain triangles ever overhang
-            // past DonorHalfX / DonorHalfZ while preserving every border quad.
-            if (canClampVbo && !vertsToClamp.empty()) {
-                std::sort(vertsToClamp.begin(), vertsToClamp.end());
-                vertsToClamp.erase(std::unique(vertsToClamp.begin(), vertsToClamp.end()),
-                                   vertsToClamp.end());
-                for (const uint16_t vi : vertsToClamp) {
-                    float vx = 0.0F, vy = 0.0F, vz = 0.0F;
-                    if (ReadBchVertexPos(bch, vl, vi, vx, vy, vz)) {
-                        const float cx = std::clamp(vx, -params.DonorHalfX, params.DonorHalfX);
-                        const float cz = std::clamp(vz, -params.DonorHalfZ, params.DonorHalfZ);
-                        WriteBchVertexPosXZFloat32(bch, vl, vi, cx, cz);
-                    }
                 }
             }
 
@@ -3458,6 +3604,11 @@ bool ClipFieldBchDonorInPlace(std::span<uint8_t> bch,
                 }
             }
         }
+
+        // Pass 2 (order-independent across all meshes in the model): clamp only
+        // surviving shallow/flat straddling skirt/shadow float32 vertices flush
+        // to DonorHalfX / DonorHalfZ without mutating any protected non-skirt VBO vertex.
+        ApplyPendingBchVboClamps(bch, pendingClamps);
 
         if (hasVis && visp != 0U) {
             const uint32_t limit = std::min(nodec, visc);
@@ -3563,7 +3714,9 @@ bool ClipFieldBchSelfSkirtsInPlace(std::span<uint8_t> bchBytes,
         std::vector<SelfBBox> chunkBoxes;
         std::vector<uint32_t> chunkKeptCounts;
         std::vector<SelfBBox> nodeBoxes;
-        std::vector<uint16_t> vertsToClamp;
+        std::vector<PendingVboClamp> pendingClamps;
+        std::unordered_set<uint32_t> skirtVboOffs;
+        std::unordered_set<uint64_t> protectedVertPosOffs;
 
         for (uint32_t mIdx = 0U; mIdx < modelCount; ++mIdx) {
             uint32_t mo = 0U;
@@ -3600,6 +3753,75 @@ bool ClipFieldBchSelfSkirtsInPlace(std::span<uint8_t> bchBytes,
             std::vector<uint32_t> nodeLiveMeshes(nodec, 0U);
             const uint32_t loopMeshes = std::min(meshc, cullc);
             stats.MeshCount += loopMeshes;
+            pendingClamps.clear();
+            skirtVboOffs.clear();
+            protectedVertPosOffs.clear();
+
+            for (uint32_t mi = 0U; mi < loopMeshes; ++mi) {
+                const uint32_t eo = meshp + mi * 0x38U;
+                if (static_cast<uint64_t>(eo) + 0x38ULL > bchBytes.size()) {
+                    return false;
+                }
+                const uint16_t matIdx = ReadLe16(bchBytes, eo);
+                const std::string_view matName =
+                    (matIdx < matNames.size()) ? matNames[matIdx] : std::string_view{};
+                if (!IsDonorTerrainSkirtMaterial(matName) && !IsDonorShadowMaterial(matName)) {
+                    continue;
+                }
+                uint32_t encp = 0U;
+                (void)view.ResolvePtr(eo + 8U, encp);
+                const uint32_t encw = ReadLe32(bchBytes, eo + 12U);
+                BchMeshVertexLayout vl{};
+                if (DecodeBchMeshEnc(view, encp, encw, vl) && vl.PosType == 3U) {
+                    skirtVboOffs.insert(vl.VboOff);
+                }
+            }
+            if (!skirtVboOffs.empty() && cullp != 0U) {
+                for (uint32_t mi = 0U; mi < loopMeshes; ++mi) {
+                    const uint32_t eo = meshp + mi * 0x38U;
+                    const uint32_t co = cullp + mi * 28U;
+                    if (static_cast<uint64_t>(co) + 28ULL > bchBytes.size()) {
+                        break;
+                    }
+                    const uint16_t matIdx = ReadLe16(bchBytes, eo);
+                    const std::string_view matName =
+                        (matIdx < matNames.size()) ? matNames[matIdx] : std::string_view{};
+                    if (IsDonorTerrainSkirtMaterial(matName) || IsDonorShadowMaterial(matName)) {
+                        continue;
+                    }
+                    uint32_t encp = 0U;
+                    (void)view.ResolvePtr(eo + 8U, encp);
+                    const uint32_t encw = ReadLe32(bchBytes, eo + 12U);
+                    BchMeshVertexLayout vl{};
+                    if (!DecodeBchMeshEnc(view, encp, encw, vl) || !skirtVboOffs.contains(vl.VboOff)) {
+                        continue;
+                    }
+                    uint32_t p3 = 0U;
+                    (void)view.ResolvePtr(co + 16U, p3);
+                    const uint32_t c3 = ReadLe32(bchBytes, co + 20U);
+                    if (p3 == 0U || static_cast<uint64_t>(p3) + static_cast<uint64_t>(c3) * 8ULL > bchBytes.size()) {
+                        continue;
+                    }
+                    for (uint32_t j = 0U; j < c3; ++j) {
+                        bool isU16 = false;
+                        uint32_t idxOff = 0U;
+                        if (!view.ResolvePtr(p3 + j * 8U, idxOff, &isU16)) {
+                            continue;
+                        }
+                        const uint32_t cnt = ReadLe32(bchBytes, p3 + j * 8U + 4U);
+                        const uint32_t elemSz = isU16 ? 2U : 1U;
+                        if (static_cast<uint64_t>(idxOff) + static_cast<uint64_t>(cnt) * elemSz > bchBytes.size()) {
+                            continue;
+                        }
+                        for (uint32_t k = 0U; k < cnt; ++k) {
+                            const uint16_t vi =
+                                isU16 ? ReadLe16(bchBytes, idxOff + static_cast<size_t>(k) * 2U)
+                                      : static_cast<uint16_t>(bchBytes[idxOff + k]);
+                            protectedVertPosOffs.insert(CalcBchVertexPosByteOff(vl, vi));
+                        }
+                    }
+                }
+            }
 
             for (uint32_t mi = 0U; mi < loopMeshes; ++mi) {
                 const uint32_t eo = meshp + mi * 0x38U;
@@ -3628,7 +3850,7 @@ bool ClipFieldBchSelfSkirtsInPlace(std::span<uint8_t> bchBytes,
                 }
 
                 // 0% mutation on non-skirt self meshes (trees, houses, fences, props).
-                if (!IsDonorTerrainSkirtMaterial(matName)) {
+                if (!IsDonorTerrainSkirtMaterial(matName) && !IsDonorShadowMaterial(matName)) {
                     for (uint32_t j = 0U; j < c3; ++j) {
                         const uint32_t origCount = ReadLe32(bchBytes, p3 + j * 8U + 4U);
                         const uint32_t tris = origCount / 3U;
@@ -3675,7 +3897,6 @@ bool ClipFieldBchSelfSkirtsInPlace(std::span<uint8_t> bchBytes,
                 uint32_t meshOrigTris = 0U;
                 uint32_t meshKeptTris = 0U;
                 bool meshMutated = false;
-                vertsToClamp.clear();
 
                 for (uint32_t j = 0U; j < c3; ++j) {
                     const uint32_t l3Off = p3 + j * 8U;
@@ -3728,18 +3949,46 @@ bool ClipFieldBchSelfSkirtsInPlace(std::span<uint8_t> bchBytes,
                             !ReadBchVertexPos(bchBytes, vl, i2, x2, y2, z2)) {
                             continue;
                         }
+                        constexpr float kInsideMargin = 0.05F;
                         const bool o0 = isVertOutsideCovered(x0, z0);
                         const bool o1 = isVertOutsideCovered(x1, z1);
                         const bool o2 = isVertOutsideCovered(x2, z2);
-                        if (o0 && o1 && o2) {
+                        const float triMinX = std::min({x0, x1, x2});
+                        const float triMaxX = std::max({x0, x1, x2});
+                        const float triMinZ = std::min({z0, z1, z2});
+                        const float triMaxZ = std::max({z0, z1, z2});
+                        const bool noVertStrictlyInsideCovered =
+                            (coverEast && triMinX >= halfX - kInsideMargin) ||
+                            (coverWest && triMaxX <= -halfX + kInsideMargin) ||
+                            (coverSouth && triMinZ >= halfZ - kInsideMargin) ||
+                            (coverNorth && triMaxZ <= -halfZ + kInsideMargin);
+                        if ((o0 && o1 && o2) || noVertStrictlyInsideCovered) {
                             meshMutated = true;
                             continue;
                         }
-                        if (canClampVbo && (o0 || o1 || o2)) {
-                            meshMutated = true;
-                            if (o0) vertsToClamp.push_back(i0);
-                            if (o1) vertsToClamp.push_back(i1);
-                            if (o2) vertsToClamp.push_back(i2);
+                        float cx0 = x0, cz0 = z0;
+                        float cx1 = x1, cz1 = z1;
+                        float cx2 = x2, cz2 = z2;
+                        if (canClampVbo) {
+                            clampCoveredXZ(cx0, cz0);
+                            clampCoveredXZ(cx1, cz1);
+                            clampCoveredXZ(cx2, cz2);
+                        }
+                        if (o0 || o1 || o2) {
+                            const float ty[3]{y0, y1, y2};
+                            const bool tout[3]{o0, o1, o2};
+                            const uint16_t tidx[3]{i0, i1, i2};
+                            if (ShouldDropStraddlingSkirtTri(ty, tout, tidx, canClampVbo, vl,
+                                                             protectedVertPosOffs)) {
+                                meshMutated = true;
+                                continue;
+                            }
+                            if (canClampVbo) {
+                                meshMutated = true;
+                                if (o0) pendingClamps.push_back({CalcBchVertexPosByteOff(vl, i0), cx0, cz0});
+                                if (o1) pendingClamps.push_back({CalcBchVertexPosByteOff(vl, i1), cx1, cz1});
+                                if (o2) pendingClamps.push_back({CalcBchVertexPosByteOff(vl, i2), cx2, cz2});
+                            }
                         }
                         if (writeTri == 0U) {
                             padIdx = i0;
@@ -3756,14 +4005,6 @@ bool ClipFieldBchSelfSkirtsInPlace(std::span<uint8_t> bchBytes,
                                 bchBytes[dst + 1U] = static_cast<uint8_t>(i1);
                                 bchBytes[dst + 2U] = static_cast<uint8_t>(i2);
                             }
-                        }
-                        float cx0 = x0, cz0 = z0;
-                        float cx1 = x1, cz1 = z1;
-                        float cx2 = x2, cz2 = z2;
-                        if (canClampVbo) {
-                            clampCoveredXZ(cx0, cz0);
-                            clampCoveredXZ(cx1, cz1);
-                            clampCoveredXZ(cx2, cz2);
                         }
                         cb.Expand(cx0, y0, cz0);
                         cb.Expand(cx1, y1, cz1);
@@ -3789,19 +4030,6 @@ bool ClipFieldBchSelfSkirtsInPlace(std::span<uint8_t> bchBytes,
                         ++stats.LiveChunks;
                         meshKeptTris += writeTri;
                         meshBox.Union(cb);
-                    }
-                }
-
-                if (canClampVbo && !vertsToClamp.empty()) {
-                    std::sort(vertsToClamp.begin(), vertsToClamp.end());
-                    vertsToClamp.erase(std::unique(vertsToClamp.begin(), vertsToClamp.end()),
-                                       vertsToClamp.end());
-                    for (const uint16_t vi : vertsToClamp) {
-                        float vx = 0.0F, vy = 0.0F, vz = 0.0F;
-                        if (ReadBchVertexPos(bchBytes, vl, vi, vx, vy, vz)) {
-                            clampCoveredXZ(vx, vz);
-                            WriteBchVertexPosXZFloat32(bchBytes, vl, vi, vx, vz);
-                        }
                     }
                 }
 
@@ -3894,6 +4122,8 @@ bool ClipFieldBchSelfSkirtsInPlace(std::span<uint8_t> bchBytes,
                     }
                 }
             }
+
+            ApplyPendingBchVboClamps(bchBytes, pendingClamps);
 
             if (hasVis && visp != 0U) {
                 const uint32_t limit = std::min(nodec, visc);
@@ -4111,7 +4341,7 @@ void BuildAlbwOverworldLodVirtualRomFsFiles(
     std::vector<StarboardCtr::TitleVirtualRomFsFile>& outFiles) {
 #if defined(__SWITCH__)
     const std::string cachePath =
-        StarboardCtr::GetTitleHooks().Identity.SwitchPath("shadercache/albw_lod.v6.cache");
+        StarboardCtr::GetTitleHooks().Identity.SwitchPath("shadercache/albw_lod.v7.cache");
     BuildAlbwOverworldLodVirtualRomFsFilesCached(reader, cachePath, outFiles);
 #else
     BuildAlbwOverworldLodVirtualRomFsFilesCached(reader, {}, outFiles);

@@ -1551,7 +1551,10 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
         menu.Open = false;
         menu.PauseCloseWaitForEquip = equipCommitPending;
         menu.PauseCloseWaitEquipBudget = equipCommitPending ? 12U : 0U;
-        menu.PauseCloseHoldFrames = equipCommitPending ? 2U : (holdPauseClose ? 1U : 0U);
+        // Hold 5 frames after slot commit (covering ALBW's lower-screen item
+        // icon redraw + Deko3D 2-frames-in-flight pipeline) so the old [Y]/[X]
+        // icon never flashes for 1-2 frames after closing the pause menu.
+        menu.PauseCloseHoldFrames = equipCommitPending ? 5U : (holdPauseClose ? 1U : 0U);
         menu.KinstaTutorialOpened = false;
         menu.ClosingToSettings = false;
         menu.ClosingToQuitConfirm = false;

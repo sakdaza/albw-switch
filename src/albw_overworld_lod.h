@@ -73,7 +73,7 @@ struct AlbwBchDonorClipParams {
     float BandSouth = 20.0F;
     float BandSide = 34.0F;
     float SouthHeightCap = 4.5F;
-    bool SkipShadowMaterials = true;
+    bool SkipShadowMaterials = false;
 };
 
 struct AlbwBchCoveredRegion {
