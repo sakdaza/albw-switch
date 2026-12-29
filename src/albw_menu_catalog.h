@@ -97,6 +97,10 @@ struct AlbwGuestSnapshot {
     bool KinstaMapActive = false;
     bool KinstaMapOpen = false;
     bool ItemTutorialActive = false;
+    bool ShadowLinkBattleCardActive = false;
+    bool ShadowLinkInfoCardActive = false;
+    bool ShopTutorialCardActive = false;
+    bool RentalShopCardActive = false;
     uint8_t MainSystemStep = 0U;
     bool CutsceneSkipActive = false;
     bool CutsceneSkipWaiting = false;

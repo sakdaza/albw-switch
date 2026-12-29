@@ -535,7 +535,7 @@ void TestSignaturesAndRegionDetection() {
                 "RegisterTitleHooks must enable GPU ScaleForce world + large 2D upscaling, DefaultDepthPrepassOff, and DefaultPostAoOff");
         const auto& defaults = hooks.DefaultConfigFiles;
         constexpr std::string_view kExpectedPostTune =
-            "look=neutral vib=0.10 cas=0.16 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n";
+            "look=neutral vib=0.10 cas=0.09 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n";
         Require(defaults.size() == 8U &&
                     defaults[0].Filename == "deko3d_aniso" && defaults[0].Contents == "8\n" &&
                     defaults[1].Filename == "deko3d_early_submit" && defaults[1].Contents == "64\n" &&
@@ -13802,16 +13802,60 @@ int main() {
             fh.Update(fm.Mem, fc);
             AlbwGuestSnapshot snap{};
             Require(detail::MenuTransport().Snapshots.TryRead(snap) &&
-                        ApproxEqual(snap.ScreenFadeAlpha, 0.50F, 0.005F),
-                    "ReadScreenFadeAlpha publishes FaderMgr min(mAlpha * 2.0, 1.0) into AlbwGuestSnapshot");
+                        ApproxEqual(snap.ScreenFadeAlpha, 0.50F, 0.005F) &&
+                        ApproxEqual(fh.GuestFadeAlpha(), 0.50F, 0.005F),
+                    "ReadScreenFadeAlpha publishes FaderMgr min(mAlpha * 2.0, 1.0) into AlbwGuestSnapshot and GuestFadeAlpha");
 
             // State 2 (HeldBlack) publishes 1.0 immediately regardless of raw mAlpha.
             fm.Mem.PutU8(kFaderSlot0 + AlbwRuntimeHooks::kEventSlotActiveFlagOffset, 2U);
             fm.Mem.PutF32(kFaderSlot0 + AlbwRuntimeHooks::kEventSlotFadeAlphaOffset, 0.50F);
             fh.Update(fm.Mem, fc);
             Require(detail::MenuTransport().Snapshots.TryRead(snap) &&
-                        ApproxEqual(snap.ScreenFadeAlpha, 1.00F, 0.005F),
+                        ApproxEqual(snap.ScreenFadeAlpha, 1.00F, 0.005F) &&
+                        ApproxEqual(fh.GuestFadeAlpha(), 1.00F, 0.005F),
                     "ReadScreenFadeAlpha reports 1.0 when FaderTaskBase state == 2 (HeldBlack)");
+
+            // During dungeon transitions PlayerMgr can briefly unload the player actor
+            // (PlayerValid == false) while FaderMgr holds state == 2; GuestFadeAlpha and
+            // AlbwGuestSnapshot::ScreenFadeAlpha MUST still publish 1.0 so the universal
+            // transition curtain stays armed across the loading spinner!
+            const uint32_t savedPlayerPtr =
+                fm.Mem.GetU32(AlbwRuntimeHooks::kKnownBuilds[0].PlayerMgrStaticPtr);
+            fm.Mem.PutU32(AlbwRuntimeHooks::kKnownBuilds[0].PlayerMgrStaticPtr, 0U);
+            fh.Update(fm.Mem, fc);
+            Require(detail::MenuTransport().Snapshots.TryRead(snap) &&
+                        !snap.PlayerValid &&
+                        ApproxEqual(snap.ScreenFadeAlpha, 1.00F, 0.005F) &&
+                        ApproxEqual(fh.GuestFadeAlpha(), 1.00F, 0.005F),
+                    "GuestFadeAlpha stays 1.0 during HeldBlack even when PlayerValid == false");
+
+            // Fade-in (state 3) drops GuestFadeAlpha below 0.99 immediately, and idle
+            // (state 0) returns 0.0.
+            fm.Mem.PutU8(kFaderSlot0 + AlbwRuntimeHooks::kEventSlotActiveFlagOffset, 3U);
+            fm.Mem.PutF32(kFaderSlot0 + AlbwRuntimeHooks::kEventSlotFadeAlphaOffset, 0.25F);
+            fh.Update(fm.Mem, fc);
+            Require(ApproxEqual(fh.GuestFadeAlpha(), 0.50F, 0.005F),
+                    "GuestFadeAlpha tracks FaderTaskBase state == 3 (FadingIn) < 0.99");
+
+            fm.Mem.PutU8(kFaderSlot0 + AlbwRuntimeHooks::kEventSlotActiveFlagOffset, 0U);
+            fh.Update(fm.Mem, fc);
+            Require(ApproxEqual(fh.GuestFadeAlpha(), 0.00F, 0.001F),
+                    "GuestFadeAlpha returns 0.0 when all FaderMgr slots are inactive");
+
+            // NoteStateRestored resets GuestFadeAlpha back to 0.0 immediately.
+            fm.Mem.PutU8(kFaderSlot0 + AlbwRuntimeHooks::kEventSlotActiveFlagOffset, 2U);
+            fh.Update(fm.Mem, fc);
+            Require(ApproxEqual(fh.GuestFadeAlpha(), 1.00F, 0.005F),
+                    "GuestFadeAlpha re-arms to 1.0 on state == 2 before state restore");
+            fh.NoteStateRestored();
+            Require(ApproxEqual(fh.GuestFadeAlpha(), 0.00F, 0.001F),
+                    "NoteStateRestored clears GuestFadeAlpha to 0.0");
+            fm.Mem.PutU32(AlbwRuntimeHooks::kKnownBuilds[0].PlayerMgrStaticPtr, savedPlayerPtr);
+
+            // TitleCheatsProvider wires GuestFadeAlpha cleanly.
+            const auto cheatsProv = MakeAlbwCheatsProvider();
+            Require(cheatsProv.GuestFadeAlpha != nullptr,
+                    "MakeAlbwCheatsProvider must wire GuestFadeAlpha callback");
 
             // AlbwMinimapUp drops immediately when ScreenFadeAlpha >= 0.95 even inside EventGrace.
             AlbwMenuShared ms{};
@@ -13957,7 +14001,7 @@ int main() {
                 if (cf.Filename == "post_tune") {
                     foundPostTune = true;
                     hasNoEdgeAa = (cf.Contents.find("edgeaa=") == std::string_view::npos);
-                    hasWave13dCas = (cf.Contents.find("cas=0.16") != std::string_view::npos);
+                    hasWave13dCas = (cf.Contents.find("cas=0.09") != std::string_view::npos);
                     hasCasFarZero = (cf.Contents.find("casfar=0.0") != std::string_view::npos);
                     hasBloomTune = (cf.Contents.find("bloom=0.10 bloomth=0.80 gi=0.16") != std::string_view::npos);
                 } else if (cf.Filename == "post_ao") {
@@ -13982,8 +14026,9 @@ int main() {
                     "ALBW Wave 14 default configs include SMAA 1x (fxaa=2), 8x AF, DRS 2.5, early_submit=64, CBC post_ao=0, post_bloom=1, and crisp post_tune");
             Require(kAlbwWave11MigrationMarker == ".albw_v3_wave11_tune" &&
                         kAlbwPostTuneMigrationMarker == ".albw_v4_wave13d_tune" &&
-                        kAlbwWave14EarlySubmitMigrationMarker == ".albw_v5_wave14_early_submit",
-                    "Wave 11, Wave 13D, and Wave 14 migration markers are distinct");
+                        kAlbwWave14EarlySubmitMigrationMarker == ".albw_v5_wave14_early_submit" &&
+                        kAlbwWave28lPostTuneMigrationMarker == ".albw_v6_wave28l_cas",
+                    "Wave 11, Wave 13D, Wave 14, and Wave 28L migration markers are distinct");
 
             const auto readAll = [](const std::filesystem::path& p) {
                 std::ifstream in(p, std::ios::binary);
@@ -14057,20 +14102,24 @@ int main() {
                     "Wave 11 install upgrades untouched post_tune, fxaa=1, and early_submit=0 to Wave 14 while preserving user post_ao=1");
 
             // (c2) Wave 13D install (v3 + v4 markers present) upgrades untouched early_submit=0 -> 64
-            //      while preserving user post_ao=1 and fxaa=1.
+            //      and untouched Wave 13D post_tune (cas=0.16 -> cas=0.09) while preserving user post_ao=1 and fxaa=1.
             const auto dirWave13d = baseTmp / "legacy_wave13d";
             std::filesystem::create_directories(dirWave13d, ec);
             writeAll(dirWave13d / kAlbwWave11MigrationMarker, "1\n");
             writeAll(dirWave13d / kAlbwPostTuneMigrationMarker, "1\n");
+            writeAll(dirWave13d / "post_tune",
+                     "look=neutral vib=0.10 cas=0.16 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n");
             writeAll(dirWave13d / "fxaa", "1\n");
             writeAll(dirWave13d / "post_ao", "1\n");
             writeAll(dirWave13d / "deko3d_early_submit", "0\n");
             Require(MigrateAlbwPostTuneConfig(dirWave13d) &&
+                        readAll(dirWave13d / "post_tune") == kAlbwDefaultPostTune &&
                         readAll(dirWave13d / "fxaa") == "1\n" &&
                         readAll(dirWave13d / "post_ao") == "1\n" &&
                         readAll(dirWave13d / "deko3d_early_submit") == kAlbwDefaultDeko3dEarlySubmit &&
-                        std::filesystem::exists(dirWave13d / kAlbwWave14EarlySubmitMigrationMarker, ec),
-                    "Wave 13D install upgrades untouched early_submit=0 to 64 while preserving user fxaa and post_ao");
+                        std::filesystem::exists(dirWave13d / kAlbwWave14EarlySubmitMigrationMarker, ec) &&
+                        std::filesystem::exists(dirWave13d / kAlbwWave28lPostTuneMigrationMarker, ec),
+                    "Wave 13D install upgrades untouched post_tune (cas=0.16->0.09) and early_submit=0 to 64 while preserving user fxaa and post_ao");
 
             // (d) Untouched v2 cas=0.22 and v1 pre-edgeaa migrate cleanly.
             const auto dirV2Legacy = baseTmp / "legacy_v2";
@@ -14238,6 +14287,280 @@ int main() {
                         "preserved user ALBW extra_fragment_states.txt must remain intact");
             }
             std::filesystem::remove_all(tmpDir, ec);
+        }
+
+        // 5) Shadow Link Opponent/Signpost Cards (Gm_SRCMainSystemBaseB /
+        //    Gm_SRCShadowLinkInfoB) and Ravio's Rental / Item-Potion Shop
+        //    Description Cards (Gm_RentalShopTutorialB / Gm_ShopTutorialB):
+        //    verify guest UiMgr detection + exact LowerMenuLifts[0] geometry,
+        //    non-activation in normal gameplay/menus, and zero overlap.
+        {
+            // 5a) Guest memory detection via AlbwRuntimeHooks::Update.
+            SyntheticAlbw g(0U);
+            g.Mem.MapRange(SyntheticAlbw::kPlayerData, 0x800U);
+            g.Mem.PutU8(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataHpOffset, 24U);
+            g.Mem.PutU8(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataMaxHpOffset, 24U);
+            g.Mem.PutU32(SyntheticAlbw::kPlayerData + AlbwRuntimeHooks::kPlayerDataEnergyGaugeOffset,
+                         SyntheticAlbw::kEnergyGauge);
+            const AlbwBuildInfo& euB = AlbwRuntimeHooks::kKnownBuilds[0];
+            constexpr uint32_t kUi = 0x0A300000U;
+            constexpr uint32_t kMainSys = 0x0A300800U;
+            constexpr uint32_t kSrcMgr = 0x0A301000U;
+            constexpr uint32_t kSrcBattle = 0x0A302000U;
+            constexpr uint32_t kSrcInfo = 0x0A303000U;
+            constexpr uint32_t kDynCard = 0x0A304000U;
+            g.Mem.MapRange(kUi, 0x200U);
+            g.Mem.MapRange(kMainSys, 0x200U);
+            g.Mem.MapRange(kSrcMgr, 0x100U);
+            g.Mem.MapRange(kSrcBattle, 0x100U);
+            g.Mem.MapRange(kSrcInfo, 0x100U);
+            g.Mem.MapRange(kDynCard, 0x100U);
+            g.Mem.PutU32(euB.UiMgrStaticPtr, kUi);
+            g.Mem.PutU32(kUi + AlbwRuntimeHooks::kUiMgrMainSystemOffset, kMainSys);
+            g.Mem.PutU32(kUi + AlbwRuntimeHooks::kUiMgrSrcUiMgrOffset, kSrcMgr);
+            g.Mem.PutU32(kSrcMgr + AlbwRuntimeHooks::kSrcUiMgrMainSystemOffset, kSrcBattle);
+            g.Mem.PutU32(kSrcMgr + AlbwRuntimeHooks::kSrcUiMgrShadowLinkInfoOffset, kSrcInfo);
+            g.Mem.PutU32(kUi + AlbwRuntimeHooks::kUiMgrDynamicWidgetOffset, kDynCard);
+            g.Mem.PutU16(kUi + AlbwRuntimeHooks::kUiMgrDynamicWidgetTypeOffset, 0xFFFFU);
+
+            detail::ResetMenuStateForTest();
+            const auto readSnap = [&]() noexcept {
+                AlbwGuestSnapshot s{};
+                (void)detail::MenuTransport().Snapshots.TryRead(s);
+                return s;
+            };
+            AlbwRuntimeHooks hooks{};
+            AlbwRuntimeConfig cfg{};
+            hooks.Update(g.Mem, cfg);
+            {
+                const auto s = readSnap();
+                Require(s.PlayerValid && !s.ShadowLinkBattleCardActive && !s.ShadowLinkInfoCardActive &&
+                            !s.ShopTutorialCardActive && !s.RentalShopCardActive,
+                        "All 4 lower card flags must be false when widget states are 0");
+            }
+
+            // Shadow Link battle card (SRCUiMgr+0x20) open.
+            g.Mem.PutU8(kSrcBattle + AlbwRuntimeHooks::kUiWidgetCurStateOffset, 3U);
+            hooks.Update(g.Mem, cfg);
+            {
+                const auto s = readSnap();
+                Require(s.ShadowLinkBattleCardActive && !s.ShadowLinkInfoCardActive,
+                        "SRCUiMgr+0x20 curState=3 must latch ShadowLinkBattleCardActive");
+            }
+            g.Mem.PutU8(kSrcBattle + AlbwRuntimeHooks::kUiWidgetCurStateOffset, 0U);
+
+            // Overworld Shadow Link signpost card (SRCUiMgr+0x2C) opening (nxt=1).
+            g.Mem.PutU8(kSrcInfo + AlbwRuntimeHooks::kUiWidgetNextStateOffset, 1U);
+            hooks.Update(g.Mem, cfg);
+            {
+                const auto s = readSnap();
+                Require(!s.ShadowLinkBattleCardActive && s.ShadowLinkInfoCardActive,
+                        "SRCUiMgr+0x2C nextState=1 must latch ShadowLinkInfoCardActive");
+            }
+            g.Mem.PutU8(kSrcInfo + AlbwRuntimeHooks::kUiWidgetNextStateOffset, 0U);
+
+            // Item/Potion Shop card (UiMgr+0x58 == 0, Gm_ShopTutorialB).
+            g.Mem.PutU16(kUi + AlbwRuntimeHooks::kUiMgrDynamicWidgetTypeOffset,
+                         AlbwRuntimeHooks::kUiMgrDynamicWidgetShopTutorial);
+            g.Mem.PutU8(kDynCard + AlbwRuntimeHooks::kUiWidgetCurStateOffset, 3U);
+            hooks.Update(g.Mem, cfg);
+            {
+                const auto s = readSnap();
+                Require(s.ShopTutorialCardActive && !s.RentalShopCardActive && !s.KinstaMapActive,
+                        "UiMgr dynType=0 open must latch ShopTutorialCardActive only");
+            }
+
+            // Ravio's Rental Shop card (UiMgr+0x58 == 1, Gm_RentalShopTutorialB).
+            g.Mem.PutU16(kUi + AlbwRuntimeHooks::kUiMgrDynamicWidgetTypeOffset,
+                         AlbwRuntimeHooks::kUiMgrDynamicWidgetRentalShopTutorial);
+            hooks.Update(g.Mem, cfg);
+            {
+                const auto s = readSnap();
+                Require(!s.ShopTutorialCardActive && s.RentalShopCardActive && !s.KinstaMapActive,
+                        "UiMgr dynType=1 open must latch RentalShopCardActive only");
+            }
+
+            // Closing the dynamic widget clears both shop card flags.
+            g.Mem.PutU8(kDynCard + AlbwRuntimeHooks::kUiWidgetCurStateOffset, 0U);
+            hooks.Update(g.Mem, cfg);
+            {
+                const auto s = readSnap();
+                Require(!s.ShopTutorialCardActive && !s.RentalShopCardActive,
+                        "Closing dynamic shop card widget must clear both shop card flags");
+            }
+
+            // Helper mirroring CtrWidescreenFilter's exact LowerMenuLiftSpec matching rule.
+            const auto liftMatchesDraw = [](const StarboardCtr::TitleOverlayLowerLiftSpec& lift,
+                                            float left, float top, float right, float bottom) noexcept -> bool {
+                constexpr float kMenuTol = 2.5F;
+                const float drawW = right - left;
+                const float drawH = bottom - top;
+                if (!lift.Valid() || drawW <= 0.0F || drawH <= 0.0F) {
+                    return false;
+                }
+                const bool inBounds = lift.ClipToSourceRegion
+                    ? (right > lift.SrcLeft - kMenuTol && left < lift.SrcRight + kMenuTol &&
+                       bottom > lift.SrcTop - kMenuTol && top < lift.SrcBottom + kMenuTol)
+                    : (left >= lift.SrcLeft - kMenuTol && right <= lift.SrcRight + kMenuTol &&
+                       top >= lift.SrcTop - kMenuTol && bottom <= lift.SrcBottom + kMenuTol);
+                return inBounds && drawW >= lift.MinDrawWidth && drawW <= lift.MaxDrawWidth &&
+                       drawH >= lift.MinDrawHeight && drawH <= lift.MaxDrawHeight;
+            };
+
+            // 5b) Normal overworld gameplay with minimap active must NEVER emit LowerMenuLifts.
+            AlbwMenuShared sh{};
+            sh.Snapshot.PlayerValid = true;
+            sh.Snapshot.Hp = 12U;
+            sh.Snapshot.MaxHp = 12U;
+            sh.Snapshot.World = 0;
+            sh.Menu.MinimapEnabled = true;
+            sh.Menu.LowerHudPresent = true;
+            sh.Menu.MapOnLower = true;
+            StarboardCtr::TitleOverlayInput in{};
+            in.Seconds = 30.0;
+            in.LowerHudPresent = true;
+            in.LowerMarkCount = 1U;
+            in.LowerMarks[0] = {kAlbwProbeMapPicture, 17.0F, -24.0F, 273.0F, 232.0F};
+            const auto normalRes = AlbwMenuHandleInput(sh, in);
+            Require(AlbwMinimapUp(sh) && !normalRes.LowerMenuLifts[0].Active &&
+                        !normalRes.LowerMenuLifts[1].Active && !normalRes.SuppressLowerHud &&
+                        !normalRes.SuppressAutoModal,
+                    "Normal overworld gameplay must keep minimap up and emit no LowerMenuLifts");
+
+            // 5c) Shadow Link Battle Opponent Card (Gm_SRCMainSystemBaseB).
+            sh.Snapshot.World = 7; // CrossBattle
+            sh.Snapshot.ShadowLinkBattleCardActive = true;
+            in.LowerMarkCount = 0U; // MapView.Seen == false
+            in.Seconds = 30.1;
+            const auto battleRes = AlbwMenuHandleInput(sh, in);
+            const auto& battleLift = battleRes.LowerMenuLifts[0];
+            Require(battleLift.Valid() && !battleRes.LowerMenuLifts[1].Active &&
+                        battleRes.SuppressAutoModal && !battleRes.SuppressLowerHud &&
+                        !AlbwMinimapUp(sh) && battleRes.BottomLeftAvoidWidth >= 392.0F &&
+                        battleLift.WideSide == -1.0F && battleLift.RequireUpper3dScene &&
+                        battleLift.HideWithHud && !battleLift.ClipToSourceRegion,
+                    "Shadow Link battle must emit bottom-left LowerMenuLifts[0] without stealing Rupees/X/Y");
+            // Covers W_WinFrame_00 [-3..259, -4..244], W_KenshouBase_00 [-2..258, 158..218], hearts, names.
+            Require(liftMatchesDraw(battleLift, -3.0F, -4.0F, 259.0F, 244.0F) &&
+                        liftMatchesDraw(battleLift, -2.0F, 158.0F, 258.0F, 218.0F) &&
+                        liftMatchesDraw(battleLift, 56.0F, 45.0F, 198.0F, 77.0F),
+                    "Shadow Link battle lift must match all Gm_SRCMainSystemBaseB card frames and hearts");
+            // Rejects right-column HUD (P_Rupee_01, T_Rupee_00, P_Xbtn_00, P_Ybtn_00, P_BaseR_00) and fullscreen fades.
+            Require(!liftMatchesDraw(battleLift, 257.0F, 4.0F, 271.0F, 24.0F) &&
+                        !liftMatchesDraw(battleLift, 272.0F, 3.0F, 322.0F, 27.0F) &&
+                        !liftMatchesDraw(battleLift, 260.0F, 42.0F, 324.0F, 106.0F) &&
+                        !liftMatchesDraw(battleLift, 218.0F, 0.0F, 320.0F, 240.0F) &&
+                        !liftMatchesDraw(battleLift, 0.0F, 0.0F, 320.0F, 240.0F),
+                    "Shadow Link battle lift must exclude right-column Rupees/X/Y, P_BaseR_00, and fullscreen fades");
+            // Presented top clears top-left Stamina (bottom y=82) cleanly.
+            const float battleTop = battleLift.TargetY + (0.0F - battleLift.AnchorY) * battleLift.Scale;
+            Require(battleTop > 115.0F && battleLift.TargetY <= 232.0F,
+                    "Shadow Link battle card sits cleanly in bottom-left below top-left Stamina");
+            // Hides during battle dialogue and when native Pause Menu opens.
+            in.DialogVisible = true;
+            in.Seconds = 30.2;
+            const auto battleDlgRes = AlbwMenuHandleInput(sh, in);
+            Require(!battleDlgRes.LowerMenuLifts[0].Active,
+                    "Shadow Link battle card hides during dialogue so bottom dialogue box stays clear");
+            in.DialogVisible = false;
+            in.Pressed = StarboardCtr::TitleOverlayButton::Plus;
+            in.Seconds = 30.3;
+            const auto battlePauseRes = AlbwMenuHandleInput(sh, in);
+            Require(sh.Menu.Open && !battlePauseRes.LowerMenuLifts[0].Active,
+                    "Opening Pause Menu during Shadow Link battle suppresses LowerMenuLifts[0]");
+            // Close Pause Menu cleanly for next cases.
+            sh.Menu.Open = false;
+            sh.Menu.PauseCloseHoldFrames = 0U;
+            in.Pressed = 0U;
+            sh.Snapshot.ShadowLinkBattleCardActive = false;
+
+            // 5d) Overworld Shadow Link Signpost Info Card (Gm_SRCShadowLinkInfoB).
+            sh.Snapshot.World = 0;
+            sh.Snapshot.ShadowLinkInfoCardActive = true;
+            in.Seconds = 31.0;
+            const auto infoWalkRes = AlbwMenuHandleInput(sh, in);
+            const auto& infoWalkLift = infoWalkRes.LowerMenuLifts[0];
+            Require(infoWalkLift.Valid() && infoWalkRes.SuppressAutoModal &&
+                        !infoWalkRes.SuppressLowerHud && !AlbwMinimapUp(sh) &&
+                        ApproxEqual(infoWalkLift.TargetY, 226.0F, 0.1F),
+                    "Overworld Shadow Link signpost card lifts to bottom-left while walking up");
+            // Matches W_WinFrame_02 [-3..255, 4..212] and _In.bflan +13 px top slide (-13..195).
+            Require(liftMatchesDraw(infoWalkLift, -3.0F, 4.0F, 255.0F, 212.0F) &&
+                        liftMatchesDraw(infoWalkLift, -1.0F, -13.0F, 253.0F, 195.0F),
+                    "Shadow Link signpost lift covers resting W_WinFrame_02 and _In.bflan slide-in");
+            // Rejects FieldMap 256x256, bottom category bar, right-column Rupees/X/Y.
+            Require(!liftMatchesDraw(infoWalkLift, 17.0F, -24.0F, 273.0F, 232.0F) &&
+                        !liftMatchesDraw(infoWalkLift, 58.0F, 208.0F, 190.0F, 248.0F) &&
+                        !liftMatchesDraw(infoWalkLift, 258.0F, 4.0F, 272.0F, 24.0F) &&
+                        !liftMatchesDraw(infoWalkLift, 240.0F, -1.0F, 320.0F, 211.0F),
+                    "Shadow Link signpost lift rejects FieldMap, bottom buttons, P_BaseR_00, and Rupees");
+            // During signpost dialogue, card stays visible and moves cleanly above bottom dialogue (y=175).
+            in.DialogVisible = true;
+            sh.Snapshot.EventActive = true;
+            in.Seconds = 31.1;
+            const auto infoDlgRes = AlbwMenuHandleInput(sh, in);
+            Require(infoDlgRes.LowerMenuLifts[0].Valid() &&
+                        infoDlgRes.LowerMenuLifts[0].TargetY <= 170.0F,
+                    "Shadow Link signpost card stays visible above bottom dialogue box while reading signpost");
+            sh.Snapshot.ShadowLinkInfoCardActive = false;
+
+            // 5e) Ravio's Rental Shop (Gm_RentalShopTutorialB) & Item/Potion Shop (Gm_ShopTutorialB).
+            for (int shopKind = 0; shopKind < 2; ++shopKind) {
+                sh.Snapshot.World = 2; // IndoorLight
+                sh.Snapshot.EventActive = true;
+                sh.Snapshot.RentalShopCardActive = (shopKind == 0);
+                sh.Snapshot.ShopTutorialCardActive = (shopKind == 1);
+                in.DialogVisible = true;
+                in.LowerHudPresent = true; // N_Rupee_00 still resident on lower screen
+                in.Seconds = 32.0 + 0.1 * shopKind;
+                const auto shopRes = AlbwMenuHandleInput(sh, in);
+                const auto& shopLift = shopRes.LowerMenuLifts[0];
+                Require(shopLift.Valid() && !shopRes.LowerMenuLifts[1].Active &&
+                            shopRes.SuppressLowerHud && shopRes.SuppressAutoModal &&
+                            !shopRes.HideHud && !AlbwMinimapUp(sh) &&
+                            shopLift.WideSide == -1.0F && shopLift.RequireUpper3dScene &&
+                            !shopLift.HideWithHud && !shopLift.ClipToSourceRegion,
+                        "Shop/Rental card emits LowerMenuLifts[0] with SuppressLowerHud and SuppressAutoModal while keeping upper Rupees/Monster Parts visible");
+                // Covers W_Paper_01 [2..318, 1..239] + _In.bflan 3px vertical bounce [2..318, -2..236] + P_Bokashi + text.
+                Require(liftMatchesDraw(shopLift, 2.0F, 1.0F, 318.0F, 239.0F) &&
+                            liftMatchesDraw(shopLift, 2.0F, -2.0F, 318.0F, 236.0F) &&
+                            liftMatchesDraw(shopLift, 4.5F, 4.0F, 315.5F, 236.0F) &&
+                            liftMatchesDraw(shopLift, 22.0F, 155.5F, 296.0F, 232.5F),
+                        "Shop/Rental lift matches W_Paper_01, bounce frames, P_Bokashi_00, and body text");
+                // Drops dark outer strips P_BaseT/B (320x10..16), P_BaseL/R (10x240), and MainSystem X/Y/Rupee digits/buttons.
+                Require(!liftMatchesDraw(shopLift, 0.0F, 0.0F, 320.0F, 10.0F) &&
+                            !liftMatchesDraw(shopLift, 0.0F, 224.0F, 320.0F, 240.0F) &&
+                            !liftMatchesDraw(shopLift, 0.0F, 0.0F, 10.0F, 240.0F) &&
+                            !liftMatchesDraw(shopLift, 310.0F, 0.0F, 320.0F, 240.0F) &&
+                            !liftMatchesDraw(shopLift, 260.0F, 42.0F, 324.0F, 106.0F) &&
+                            !liftMatchesDraw(shopLift, 273.0F, 3.0F, 321.0F, 27.0F) &&
+                            !liftMatchesDraw(shopLift, 188.0F, 208.0F, 320.0F, 248.0F),
+                        "Shop/Rental lift drops dark border strips and MainSystem right/bottom HUD draws");
+                // Presented card sits cleanly in upper-left [16..193, 16..149.3] above bottom dialogue (y=175)
+                // and left of choice pills (x>=208) and top-right Rupees/Monster Parts (x>=267).
+                const float shopRight = shopLift.TargetX + (318.0F - shopLift.AnchorX) * shopLift.Scale;
+                const float shopBottom = shopLift.TargetY + (239.0F - shopLift.AnchorY) * shopLift.Scale;
+                Require(shopLift.TargetX >= 12.0F && shopRight <= 200.0F &&
+                            shopLift.TargetY >= 12.0F && shopBottom <= 165.0F,
+                        "Shop/Rental card clears bottom dialogue, right choice pills, and top-right currency counters");
+            }
+
+            // 5f) Non-activation guards: HideHud, LowerScreenShown, ScreenFadeAlpha>=0.95, and dead.
+            in.HideHud = true;
+            Require(!AlbwMenuHandleInput(sh, in).LowerMenuLifts[0].Active,
+                    "HideHud suppresses LowerMenuLifts[0]");
+            in.HideHud = false;
+            in.LowerScreenShown = true;
+            Require(!AlbwMenuHandleInput(sh, in).LowerMenuLifts[0].Active,
+                    "LowerScreenShown suppresses LowerMenuLifts[0]");
+            in.LowerScreenShown = false;
+            sh.Snapshot.ScreenFadeAlpha = 0.98F;
+            Require(!AlbwMenuHandleInput(sh, in).LowerMenuLifts[0].Active,
+                    "ScreenFadeAlpha >= 0.95 suppresses LowerMenuLifts[0]");
+            sh.Snapshot.ScreenFadeAlpha = 0.0F;
+            sh.Snapshot.Hp = 0U;
+            Require(!AlbwMenuHandleInput(sh, in).LowerMenuLifts[0].Active,
+                    "Dead player suppresses LowerMenuLifts[0]");
         }
     }
 

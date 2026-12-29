@@ -837,7 +837,9 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
           (menu.InputSeconds - menu.SteadyAt < kAlbwMinimapGraceSeconds)));
     return menu.MinimapEnabled && !menu.HideHud && snapshot.PlayerValid && alive &&
            !screenFadedOut && !snapshot.PauseMenuActive && !snapshot.KinstaMapActive &&
-           !snapshot.KinstaTutorialActive && (!snapshot.EventActive || eventGrace) &&
+           !snapshot.KinstaTutorialActive && !snapshot.ShadowLinkBattleCardActive &&
+           !snapshot.ShadowLinkInfoCardActive && !snapshot.ShopTutorialCardActive &&
+           !snapshot.RentalShopCardActive && (!snapshot.EventActive || eventGrace) &&
            !menu.DialogVisible && !menu.LowerScreenShown &&
            (menu.LowerHudPresent || menu.LowerHudDebounced) && menu.MapOnLower && !menu.LowerShaded;
 }
@@ -1992,6 +1994,108 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
     return result;
 }
 
+// Dynamic lower-screen card lift for gameplay/shop cards that remain active
+// while N_Rupee_00 keeps LowerHudRegion 0 matched (blocking AutoModal):
+//  1. Ravio's Rental Shop (Gm_RentalShopTutorialB) & Item/Potion Shops
+//     (Gm_ShopTutorialB): lifts the [2..318, 1..239] parchment card cleanly
+//     into upper-left-of-center [16..193, 16..149.3] (clearing bottom dialogue
+//     at y>=175, right-side choice pills at x>=208, and top-right Rupees /
+//     Monster Parts at x>=267) while rejecting the 320x10..16 / 10x240 outer
+//     dark border strips and MainSystem right/bottom HUD draws.
+//  2. Shadow Link Battle Opponent Card (Gm_SRCMainSystemBaseB): lifts the
+//     left-side opponent card (W_WinFrame_00 [-3..259, -4..244], 20 Hearts,
+//     gear, items, medals, Rupee bounty) into the bottom-left minimap corner
+//     [14..126.6, 122.4..228] while keeping top-right Rupees / X / Y untouched.
+//  3. Overworld Shadow Link Signpost Info Card (Gm_SRCShadowLinkInfoB): lifts
+//     the [-3..255, 0..212] signpost card (plus its +13 px _In slide) to the
+//     bottom-left corner while walking up, or cleanly above bottom dialogue
+//     ([14..125.8, 74.5..166]) while inspecting the signpost.
+[[nodiscard]] inline StarboardCtr::TitleOverlayLowerLiftSpec AlbwActiveLowerMenuLift(
+    const AlbwMenuShared& shared, const StarboardCtr::TitleOverlayInput& input) noexcept {
+    StarboardCtr::TitleOverlayLowerLiftSpec lift{};
+    const AlbwGuestSnapshot& snapshot = shared.Snapshot;
+    const AlbwMenuState& menu = shared.Menu;
+    const bool dead = snapshot.PlayerValid && snapshot.MaxHp > 0U && snapshot.Hp == 0U;
+    const bool screenFadedOut = snapshot.ScreenFadeAlpha >= 0.95F;
+    if (!snapshot.PlayerValid || dead || screenFadedOut || menu.Open ||
+        menu.PauseCloseHoldFrames > 0U || snapshot.PauseMenuActive ||
+        snapshot.QuitCautionActive || snapshot.WarpActive || menu.WarpPending ||
+        snapshot.KinstaMapActive || snapshot.KinstaTutorialActive ||
+        input.LowerScreenShown || input.HideHud || input.SettingsMenuOpen || input.Blocked) {
+        return lift;
+    }
+    if (snapshot.RentalShopCardActive || snapshot.ShopTutorialCardActive) {
+        lift.Active = true;
+        lift.SrcLeft = 2.0F;
+        lift.SrcTop = -4.0F;
+        lift.SrcRight = 318.0F;
+        lift.SrcBottom = 239.0F;
+        lift.MinDrawWidth = 0.0F;
+        lift.MinDrawHeight = 0.0F;
+        lift.MaxDrawWidth = 317.5F;
+        lift.MaxDrawHeight = 239.0F;
+        lift.AnchorX = 2.0F;
+        lift.AnchorY = 1.0F;
+        lift.TargetX = 16.0F;
+        lift.TargetY = 16.0F;
+        lift.Scale = 0.56F;
+        lift.WideSide = -1.0F;
+        lift.ClipToSourceRegion = false;
+        lift.RequireUpper3dScene = true;
+        lift.HideWithHud = false;
+        lift.ApplyHudScale = false;
+        lift.CountsForHudPresence = false;
+        return lift;
+    }
+    if (snapshot.ShadowLinkBattleCardActive && !input.DialogVisible) {
+        lift.Active = true;
+        lift.SrcLeft = -4.0F;
+        lift.SrcTop = -5.0F;
+        lift.SrcRight = 259.5F;
+        lift.SrcBottom = 245.0F;
+        lift.MinDrawWidth = 0.0F;
+        lift.MinDrawHeight = 0.0F;
+        lift.MaxDrawWidth = 264.0F;
+        lift.MaxDrawHeight = 250.0F;
+        lift.AnchorX = 0.0F;
+        lift.AnchorY = 240.0F;
+        lift.TargetX = 14.0F;
+        lift.TargetY = 228.0F;
+        lift.Scale = 0.44F;
+        lift.WideSide = -1.0F;
+        lift.ClipToSourceRegion = false;
+        lift.RequireUpper3dScene = true;
+        lift.HideWithHud = true;
+        lift.ApplyHudScale = false;
+        lift.CountsForHudPresence = false;
+        return lift;
+    }
+    if (snapshot.ShadowLinkInfoCardActive) {
+        lift.Active = true;
+        lift.SrcLeft = -4.0F;
+        lift.SrcTop = -16.0F;
+        lift.SrcRight = 256.0F;
+        lift.SrcBottom = 213.0F;
+        lift.MinDrawWidth = 0.0F;
+        lift.MinDrawHeight = 0.0F;
+        lift.MaxDrawWidth = 260.0F;
+        lift.MaxDrawHeight = 216.0F;
+        lift.AnchorX = 0.0F;
+        lift.AnchorY = 208.0F;
+        lift.TargetX = 14.0F;
+        lift.TargetY = input.DialogVisible ? 166.0F : 226.0F;
+        lift.Scale = 0.44F;
+        lift.WideSide = -1.0F;
+        lift.ClipToSourceRegion = false;
+        lift.RequireUpper3dScene = true;
+        lift.HideWithHud = true;
+        lift.ApplyHudScale = false;
+        lift.CountsForHudPresence = false;
+        return lift;
+    }
+    return lift;
+}
+
 [[nodiscard]] inline StarboardCtr::TitleOverlayInputResult AlbwMenuHandleInput(
     AlbwMenuShared& shared, const StarboardCtr::TitleOverlayInput& input) noexcept {
     auto result = AlbwMenuHandleInputImpl(shared, input);
@@ -2018,6 +2122,20 @@ constexpr void AlbwLeaveMapTab(AlbwMenuState& menu) noexcept {
                      pauseCloseHoldingHud;
     if (shared.Menu.Open || shared.Menu.PauseCloseHoldFrames > 0U) {
         result.BottomLeftAvoidWidth = 0.0F;
+    }
+    if (!result.HideHud) {
+        const auto lowerLift = AlbwActiveLowerMenuLift(shared, input);
+        if (lowerLift.Valid()) {
+            result.LowerMenuLifts[0] = lowerLift;
+            result.SuppressAutoModal = true;
+            if (shared.Snapshot.RentalShopCardActive || shared.Snapshot.ShopTutorialCardActive) {
+                // Suppress lower-screen MainSystem Rupees/X/Y so upper-screen
+                // Gm_RupeeT (and Potion Shop Monster Parts) stay clean at top-right.
+                result.SuppressLowerHud = true;
+            } else if (!input.DialogVisible) {
+                result.BottomLeftAvoidWidth = std::max(result.BottomLeftAvoidWidth, 392.0F);
+            }
+        }
     }
     const bool wantPauseMenuWorldPause =
         shared.Menu.Open && shared.Menu.Tab != AlbwMenuTab::Map &&

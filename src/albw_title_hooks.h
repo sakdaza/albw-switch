@@ -1034,7 +1034,7 @@ static_assert([]() constexpr {
 }(), "kAlbwBootPrewarmTextures must put 27 unique blocking UI seeds first followed by 133 unique non-blocking opening-room, UI/font/map, Blacksmith, Castle, Kakariko, and world seeds");
 
 inline constexpr std::string_view kAlbwDefaultPostTune =
-    "look=neutral vib=0.10 cas=0.16 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n";
+    "look=neutral vib=0.10 cas=0.09 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n";
 inline constexpr std::string_view kAlbwDefaultFxaa = "2\n";
 inline constexpr std::string_view kAlbwDefaultDeko3dAniso = "8\n";
 inline constexpr std::string_view kAlbwDefaultDynamicResolution = "2.5\n";
@@ -1045,6 +1045,7 @@ inline constexpr std::string_view kAlbwDefaultDeko3dEarlySubmit = "64\n";
 inline constexpr std::string_view kAlbwWave11MigrationMarker = ".albw_v3_wave11_tune";
 inline constexpr std::string_view kAlbwPostTuneMigrationMarker = ".albw_v4_wave13d_tune";
 inline constexpr std::string_view kAlbwWave14EarlySubmitMigrationMarker = ".albw_v5_wave14_early_submit";
+inline constexpr std::string_view kAlbwWave28lPostTuneMigrationMarker = ".albw_v6_wave28l_cas";
 
 // One-time safe SD config migration:
 // - Wave 11 (.albw_v3_wave11_tune): updates untouched default post_ao (1 -> 0)
@@ -1072,6 +1073,7 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
         const auto wave11MarkerPath = configDir / kAlbwWave11MigrationMarker;
         const auto wave13dMarkerPath = configDir / kAlbwPostTuneMigrationMarker;
         const auto wave14MarkerPath = configDir / kAlbwWave14EarlySubmitMigrationMarker;
+        const auto wave28lMarkerPath = configDir / kAlbwWave28lPostTuneMigrationMarker;
         const bool needWave11 = !std::filesystem::exists(wave11MarkerPath, ec);
         if (ec) {
             return false;
@@ -1084,7 +1086,11 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
         if (ec) {
             return false;
         }
-        if (!needWave11 && !needWave13d && !needWave14) {
+        const bool needWave28l = !std::filesystem::exists(wave28lMarkerPath, ec);
+        if (ec) {
+            return false;
+        }
+        if (!needWave11 && !needWave13d && !needWave14 && !needWave28l) {
             return false;
         }
         const auto writeMarker = [](const std::filesystem::path& path) {
@@ -1221,6 +1227,23 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
                 anyRewritten = true;
             }
             writeMarker(wave14MarkerPath);
+        }
+
+        if (needWave28l) {
+            // Upgrade untouched Wave 13D post_tune (cas=0.16) to cas=0.09 while
+            // keeping casfar=0.0 so Z24S8 CBC compression + FastGi1Vib remain active.
+            const auto postTunePath = configDir / "post_tune";
+            if (readTrimmedFile(postTunePath, trimmed) == 1) {
+                constexpr std::string_view kLegacyV4Wave13d =
+                    "look=neutral vib=0.10 cas=0.16 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16";
+                if (trimmed == kLegacyV4Wave13d) {
+                    if (!writeText(postTunePath, kAlbwDefaultPostTune)) {
+                        return false;
+                    }
+                    anyRewritten = true;
+                }
+            }
+            writeMarker(wave28lMarkerPath);
         }
 
         return anyRewritten;

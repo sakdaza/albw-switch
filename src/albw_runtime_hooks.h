@@ -284,6 +284,8 @@ class AlbwRuntimeHooks {
     //   UiMgr -> +0x80 (MainSystem) -> +0x154 (FieldMap, vtable verified).
     static constexpr uint32_t kUiMgrDynamicWidgetOffset = 0x54U;
     static constexpr uint32_t kUiMgrDynamicWidgetTypeOffset = 0x58U;
+    static constexpr uint16_t kUiMgrDynamicWidgetShopTutorial = 0U;
+    static constexpr uint16_t kUiMgrDynamicWidgetRentalShopTutorial = 1U;
     static constexpr uint16_t kUiMgrDynamicWidgetWarpMap = 2U;
     static constexpr uint16_t kUiMgrDynamicWidgetKMapLight = 4U;
     static constexpr uint16_t kUiMgrDynamicWidgetKMapDark = 5U;
@@ -314,6 +316,9 @@ class AlbwRuntimeHooks {
     static constexpr uint32_t kDestinationIconIdOffset = 0x88U;
     static constexpr uint32_t kDestinationIconActiveOffset = 0x8CU;
     static constexpr uint32_t kUiMgrPauseMenuOffset = 0xECU;
+    static constexpr uint32_t kUiMgrSrcUiMgrOffset = 0x12CU;
+    static constexpr uint32_t kSrcUiMgrMainSystemOffset = 0x20U;
+    static constexpr uint32_t kSrcUiMgrShadowLinkInfoOffset = 0x2CU;
     static constexpr uint32_t kMainSystemStateMgrOffset = 0x74U;
     static constexpr uint32_t kMainSystemStateCurOffset = 0x78U;
     static constexpr uint32_t kMainSystemStateNextOffset = 0x79U;
@@ -816,6 +821,7 @@ class AlbwRuntimeHooks {
         mCameraHookUpdatedDelayThisFrame = false;
         mCameraZoomNearSeam = false;
         mSuppressInputFrameDelay.store(false, std::memory_order_relaxed);
+        mPublishedScreenFadeAlpha.store(0.0F, std::memory_order_relaxed);
         mActiveOverworldWorld = -1;
         mActiveOverworldArea = -1;
         mPrevOverworldWorld = -1;
@@ -867,6 +873,7 @@ class AlbwRuntimeHooks {
             mCameraHookUpdatedDelayThisFrame = false;
             mCameraZoomNearSeam = false;
             mSuppressInputFrameDelay.store(false, std::memory_order_relaxed);
+            mPublishedScreenFadeAlpha.store(0.0F, std::memory_order_relaxed);
             mGuestSnapshot = {};
             mGuestSnapshot.PlayerValid = false;
             detail::MenuTransport().PublishSnapshot(mGuestSnapshot);
@@ -2663,6 +2670,7 @@ class AlbwRuntimeHooks {
     void SyncNativeMenu(Memory& memory, bool playerCtxValid, const PlayerContext& ctx,
                         AlbwMenuTransport& transport) noexcept {
         AlbwGuestSnapshot snapshot{};
+        snapshot.ScreenFadeAlpha = ReadScreenFadeAlpha(memory);
         const AlbwHostMenuMirror hostMenu = transport.LoadHostMenu();
         AlbwSlotRequest incomingSlot{};
         while (transport.PopSlotRequest(incomingSlot)) {
@@ -2761,7 +2769,9 @@ class AlbwRuntimeHooks {
             ok = ok && ReadU32(memory, ctx.PlayerData + kPlayerDataPositionOffset + i * 4U, position[i]);
         }
         if (!ok) {
+            const float fadeAlpha = snapshot.ScreenFadeAlpha;
             mGuestSnapshot = {};
+            mGuestSnapshot.ScreenFadeAlpha = fadeAlpha;
             clearSlotRequest();
             transport.PublishSnapshot(mGuestSnapshot);
             PublishDiagnosticMarkers(mGuestSnapshot, hostMenu);
@@ -2775,7 +2785,6 @@ class AlbwRuntimeHooks {
         snapshot.PlayerValid = true;
         snapshot.CanFastTravel = ReadCanFastTravel(memory, ctx);
         snapshot.EventActive = IsCutsceneOrEventActive(memory) || IsSpecialCameraActive(memory);
-        snapshot.ScreenFadeAlpha = ReadScreenFadeAlpha(memory);
         uint32_t stageMgr = 0U;
         if (ReadU32(memory, mBuild->StageMgrStaticPtr, stageMgr) && IsValidHeapPtr(stageMgr)) {
             uint8_t world = 0U;
@@ -2930,6 +2939,60 @@ class AlbwRuntimeHooks {
                 snapshot.QuitCautionActive = true;
             }
         }
+        // Check active dynamic lower-screen widgets on UiMgr (+0x54/+0x58):
+        //   0 = Gm_ShopTutorialB (Item / Potion Shop description parchment)
+        //   1 = Gm_RentalShopTutorialB (Ravio's Rental Shop description parchment)
+        //   4 = KMapLight, 5 = KMapDark (Maiamai Map)
+        {
+            uint16_t dynType = 0xFFFFU;
+            uint32_t dynWidget = 0U;
+            uint8_t cur = 0U;
+            uint8_t nxt = 0U;
+            if (ReadU16(memory, uiMgr + kUiMgrDynamicWidgetTypeOffset, dynType) &&
+                ReadU32(memory, uiMgr + kUiMgrDynamicWidgetOffset, dynWidget) &&
+                IsValidHeapPtr(dynWidget) &&
+                ReadU8(memory, dynWidget + kUiWidgetCurStateOffset, cur) &&
+                ReadU8(memory, dynWidget + kUiWidgetNextStateOffset, nxt) &&
+                (cur != 0U || nxt != 0U)) {
+                if (dynType == kUiMgrDynamicWidgetShopTutorial) {
+                    snapshot.ShopTutorialCardActive = true;
+                } else if (dynType == kUiMgrDynamicWidgetRentalShopTutorial) {
+                    snapshot.RentalShopCardActive = true;
+                } else if (dynType == kUiMgrDynamicWidgetKMapLight ||
+                           dynType == kUiMgrDynamicWidgetKMapDark) {
+                    snapshot.KinstaMapActive = true;
+                    snapshot.KinstaMapOpen = true;
+                }
+            }
+        }
+        // Check Shadow Link / StreetPass UI manager (UiMgr + 0x12C):
+        //   +0x20 = Gm_SRCMainSystemBaseB (Shadow Link battle opponent card)
+        //   +0x2C = Gm_SRCShadowLinkInfoB (overworld Shadow Link signpost card)
+        {
+            uint32_t srcUiMgr = 0U;
+            if (ReadU32(memory, uiMgr + kUiMgrSrcUiMgrOffset, srcUiMgr) && IsValidHeapPtr(srcUiMgr)) {
+                uint32_t srcMainSys = 0U;
+                uint8_t cur = 0U;
+                uint8_t nxt = 0U;
+                if (ReadU32(memory, srcUiMgr + kSrcUiMgrMainSystemOffset, srcMainSys) &&
+                    IsValidHeapPtr(srcMainSys) &&
+                    ReadU8(memory, srcMainSys + kUiWidgetCurStateOffset, cur) &&
+                    ReadU8(memory, srcMainSys + kUiWidgetNextStateOffset, nxt) &&
+                    (cur != 0U || nxt != 0U)) {
+                    snapshot.ShadowLinkBattleCardActive = true;
+                }
+                uint32_t srcInfo = 0U;
+                cur = 0U;
+                nxt = 0U;
+                if (ReadU32(memory, srcUiMgr + kSrcUiMgrShadowLinkInfoOffset, srcInfo) &&
+                    IsValidHeapPtr(srcInfo) &&
+                    ReadU8(memory, srcInfo + kUiWidgetCurStateOffset, cur) &&
+                    ReadU8(memory, srcInfo + kUiWidgetNextStateOffset, nxt) &&
+                    (cur != 0U || nxt != 0U)) {
+                    snapshot.ShadowLinkInfoCardActive = true;
+                }
+            }
+        }
         // MainSystem Warp state & exact FieldMap->mapPane transform for pixel-locked minimap centring.
         // Note: StateMgr+0x04 (+0x78) is mCurState; +0x05 (+0x79) is mPrevState (never check +0x79!).
         uint32_t mainSys = 0U;
@@ -2945,23 +3008,6 @@ class AlbwRuntimeHooks {
             snapshot.MainSystemStep = msStep;
             snapshot.ItemTutorialActive = (msStep == kMainSystemStepTutorial);
             snapshot.KinstaTutorialActive = (msStep == kMainSystemStepTutorialKinsta);
-        }
-        // Check active dynamic KMapLight (4) / KMapDark (5) widget on UiMgr.
-        {
-            uint16_t dynType = 0U;
-            uint32_t dynWidget = 0U;
-            uint8_t cur = 0U;
-            uint8_t nxt = 0U;
-            if (ReadU16(memory, uiMgr + kUiMgrDynamicWidgetTypeOffset, dynType) &&
-                (dynType == kUiMgrDynamicWidgetKMapLight || dynType == kUiMgrDynamicWidgetKMapDark) &&
-                ReadU32(memory, uiMgr + kUiMgrDynamicWidgetOffset, dynWidget) &&
-                IsValidHeapPtr(dynWidget) &&
-                ReadU8(memory, dynWidget + kUiWidgetCurStateOffset, cur) &&
-                ReadU8(memory, dynWidget + kUiWidgetNextStateOffset, nxt) &&
-                (cur != 0U || nxt != 0U)) {
-                snapshot.KinstaMapActive = true;
-                snapshot.KinstaMapOpen = true;
-            }
         }
         // Upper-screen Gm_SelectWarpPointT dynamic widget (UiMgr + 0x70, type 3
         // at +0x74): read unconditionally so WarpTopUiActive stays true through
@@ -3646,6 +3692,9 @@ class AlbwRuntimeHooks {
 
     template <typename Memory>
     [[nodiscard]] float ReadScreenFadeAlpha(Memory& memory) const noexcept {
+        if (mBuild == nullptr || mBuild->EventMgrStaticPtr == 0U) {
+            return 0.0F;
+        }
         uint32_t eventMgr = 0U;
         if (!ReadU32(memory, mBuild->EventMgrStaticPtr, eventMgr) || !IsValidHeapPtr(eventMgr)) {
             return 0.0F;
@@ -8033,6 +8082,10 @@ public:
         return mSuppressInputFrameDelay.load(std::memory_order_relaxed);
     }
 
+    [[nodiscard]] float GuestFadeAlpha() const noexcept {
+        return mPublishedScreenFadeAlpha.load(std::memory_order_relaxed);
+    }
+
 private:
     void PublishDiagnosticMarkers(const AlbwGuestSnapshot& snapshot,
                                   const AlbwHostMenuMirror& hostMenu) const noexcept {
@@ -8070,6 +8123,8 @@ private:
             mode = 4U;
         }
         mPublishedMode.store(mode, std::memory_order_relaxed);
+        mPublishedScreenFadeAlpha.store(std::clamp(snapshot.ScreenFadeAlpha, 0.0F, 1.0F),
+                                        std::memory_order_relaxed);
     }
 
     uint32_t mDamageCooldownTicks = 0U;
@@ -8083,6 +8138,7 @@ private:
     mutable StarboardCtr::DoubleBufferedSnapshotChannel<AlbwStageNameSnapshot> mStageNameChannel{};
     mutable std::array<char, 48> mLastPublishedStageName{};
     mutable std::atomic<uint8_t> mPublishedMode{0U};
+    mutable std::atomic<float> mPublishedScreenFadeAlpha{0.0F};
     AlbwSafeStringAccelerator mSafeStringAccel{};
 };
 
@@ -8215,6 +8271,9 @@ inline void OnAlbwRuntimeSettingChanged(std::string_view key, int valueIndex) no
     };
     provider.CurrentModeMarker = []() noexcept -> const char* {
         return detail::RuntimeState().Engine.CurrentModeMarker();
+    };
+    provider.GuestFadeAlpha = []() noexcept -> float {
+        return detail::RuntimeState().Engine.GuestFadeAlpha();
     };
     return provider;
 }
