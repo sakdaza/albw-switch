@@ -3954,6 +3954,8 @@ void TestAlbwTitleProfileUiPolish() {
             "ModalPanelTransform must extract Gear/Items description card and suppress dual-screen footer banner");
     Require(p.OverlayHideTouchCursorHint,
             "ALBW modals must hide the R-Stick + A touch hint");
+    Require(p.RightStickPansCamera,
+            "ALBW profile must opt into right-stick camera pan");
     Require(p.DialogTransform.Enabled && p.DialogTransform.ApplyToTopDialog &&
                 p.DialogTransform.SrcLeft <= -30.0F && p.DialogTransform.SrcRight >= 430.0F &&
                 p.DialogTransform.SrcBottom >= 260.0F && p.DialogTransform.TopSrcTop <= -30.0F &&

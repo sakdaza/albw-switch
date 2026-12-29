@@ -154,6 +154,7 @@ inline Sm3dlNativeGame::CtrTitleProfile SelectProfile(std::optional<uint64_t> ti
     // (monotonic lower-screen snapshot selection prevents stale-buffer flashes).
     p.BottomScreenOverlayBootEnterFrames = 8U;
     p.ZlZrAsShoulders = false;
+    p.RightStickPansCamera = true;
     p.OverlayBaseTabLabel = "Map";
     // Keep base and boot modal layouts identical (top-aligned 61% height) with
     // uniform brightness across the whole backdrop (no half-screen dim seam)

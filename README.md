@@ -65,6 +65,7 @@ An unofficial native Nintendo Switch port of *The Legend of Zelda: A Link Betwee
 | Touchscreen in menus | Tap the corner minimap to open the Full Map; tap tabs, pills, and cards, or touch and drag the map directly |
 | **ZL / ZR** during play | **Pegasus Boots** (3DS **L**) and **Shield** (3DS **R**) (customisable in **Controls > Button mapping**) |
 | **R / L** during play | Zoom the corner minimap in (**R**) and back out (**L**) live outdoors |
+| **Right stick** during play | Look / pan the camera around Link (same as the D-pad; toggleable in **Camera > Right stick camera**) |
 | **L3 + L / L3 + R** | Quick Save / Quick Load (when enabled in **Save States**) |
 | **Hold L3 + R3** | Open the Starboard Settings menu (Display, Link, Controls, Camera, Audio, Cheats, Save States, and System) |
 
