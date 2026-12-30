@@ -538,7 +538,7 @@ void TestSignaturesAndRegionDetection() {
             "look=neutral vib=0.10 cas=0.09 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n";
         Require(defaults.size() == 8U &&
                     defaults[0].Filename == "deko3d_aniso" && defaults[0].Contents == "8\n" &&
-                    defaults[1].Filename == "deko3d_early_submit" && defaults[1].Contents == "64\n" &&
+                    defaults[1].Filename == "deko3d_early_submit" && defaults[1].Contents == "24\n" &&
                     defaults[2].Filename == "dynamic_resolution" && defaults[2].Contents == "2.5\n" &&
                     defaults[3].Filename == "fxaa" && defaults[3].Contents == "2\n" &&
                     defaults[4].Filename == "post_ao" && defaults[4].Contents == "0\n" &&
@@ -7043,17 +7043,18 @@ void TestMsbtParserAndWave1Extras() {
                 "HUD places [Y] snugly left of [X], disables virtual touch cursor on File Select, and configures compact top dungeon banner thresholds (128x36)");
 
         // 7q. TitleHooks: DefaultTriggersAsShoulders, ButtonMapActionLabels,
-        //     160 built-in BootPrewarmTextures (27 blocking UI + 28 IndoorW2_A0
-        //     opening-room + 14 non-blocking UI/font/HUD + 45 Map/Blacksmith/
-        //     Castle/Kakariko/common + 40 background world + 6 House of Gales),
-        //     HiddenUntilPressed HoldPlus CutsceneSkip with Zelda Gold accent,
-        //     and crisp vector body font.
+        //     160 built-in BootPrewarmTextures (28 blocking UI incl. EUR+USA
+        //     font sheets + 28 IndoorW2_A0 opening-room + 13 non-blocking
+        //     UI/HUD + 45 Map/Blacksmith/Castle/Kakariko/common + 40 background
+        //     world + 6 House of Gales), HiddenUntilPressed HoldPlus CutsceneSkip
+        //     with Zelda Gold accent, and crisp vector body font.
         RegisterTitleHooks();
         const auto& hooksReg = StarboardCtr::GetTitleHooks();
         size_t blockingUiSeeds = 0U;
         size_t nonBlockingUiSeeds = 0U;
         size_t nonBlockingWorldSeeds = 0U;
         bool hasCrestOrbSeeds = false;
+        bool hasUsaFontBlocking = false;
         size_t crestOrbMatches = 0U;
         size_t openingRoomMatches = 0U;
         size_t earlyOverworldAndHudMatches = 0U;
@@ -7067,33 +7068,37 @@ void TestMsbtParserAndWave1Extras() {
             } else if (!seed.UiTexture && !seed.Blocking) {
                 ++nonBlockingWorldSeeds;
             }
+            if (seed.Hash == 0x6e6bee6b031136f8ULL &&
+                seed.Width == 512U && seed.Height == 1024U && seed.NativeFormat == 11U &&
+                seed.UiTexture && seed.Blocking && i < 28U) {
+                hasUsaFontBlocking = true;
+            }
             if ((seed.Hash == 0x2a36c7a25b119109ULL ||
                  seed.Hash == 0x9ae958ab1514bf12ULL ||
                  seed.Hash == 0xf30cf89997f8c106ULL) &&
                 seed.Width == 64U && seed.Height == 64U && seed.NativeFormat == 13U &&
-                seed.UiTexture && seed.Blocking && i < 27U) {
+                seed.UiTexture && seed.Blocking && i < 28U) {
                 ++crestOrbMatches;
             }
             // Key IndoorW2_A0 opening-room seeds (bed/furniture obj_0, floor planks,
             // red carpet, room wall, Link main model, Gulley body) must sit at the
-            // front of the non-blocking queue (indices 27..54).
+            // front of the non-blocking queue (indices 28..55).
             if ((seed.Hash == 0x72eede4d06865499ULL ||
                  seed.Hash == 0xd8615a816d457ff6ULL ||
                  seed.Hash == 0xb978ded3934d7f4eULL ||
                  seed.Hash == 0xeb4aa569bc73cabaULL ||
                  seed.Hash == 0x7fa65cc68ad0e538ULL ||
                  seed.Hash == 0xee6cf4fd04f9f66cULL) &&
-                !seed.UiTexture && !seed.Blocking && i >= 27U && i < 55U) {
+                !seed.UiTexture && !seed.Blocking && i >= 28U && i < 56U) {
                 ++openingRoomMatches;
             }
-            // Key USA font sheet, overworld map, Blacksmith House, Hyrule Castle,
-            // and Kakariko Village seeds sit right after IndoorW2_A0 (55..113).
-            if ((seed.Hash == 0x6e6bee6b031136f8ULL || // USA regional font sheet
-                 seed.Hash == 0x6cfa2af33cdbf1f0ULL || // FieldLight overworld map
+            // Key overworld map, Blacksmith House, Hyrule Castle, and Kakariko
+            // Village seeds sit right after IndoorW2_A0 (56..113).
+            if ((seed.Hash == 0x6cfa2af33cdbf1f0ULL || // FieldLight overworld map
                  seed.Hash == 0x4b20ff684f668a79ULL || // Blacksmith House NPC
                  seed.Hash == 0xfcd7c15c9ae49efeULL || // Hyrule Castle exterior
                  seed.Hash == 0xad2c6e05b60ad178ULL) && // Kakariko Village arch
-                !seed.Blocking && i >= 55U && i < 114U) {
+                !seed.Blocking && i >= 56U && i < 114U) {
                 ++earlyOverworldAndHudMatches;
             }
             // House of Gales common dungeon architecture seeds (dgn_WindCommon.bch)
@@ -7116,10 +7121,10 @@ void TestMsbtParserAndWave1Extras() {
                     hooksReg.ButtonMapActionLabels[6] == "ZL (Map Out)" &&
                     hooksReg.ButtonMapActionLabels[7] == "ZR (Map In)" &&
                     hooksReg.BootPrewarmTextures.size() == 160U &&
-                    blockingUiSeeds == 27U && nonBlockingUiSeeds == 14U &&
+                    blockingUiSeeds == 28U && nonBlockingUiSeeds == 13U &&
                     nonBlockingWorldSeeds == 119U &&
-                    hasCrestOrbSeeds && openingRoomMatches == 6U &&
-                    earlyOverworldAndHudMatches == 5U &&
+                    hasUsaFontBlocking && hasCrestOrbSeeds && openingRoomMatches == 6U &&
+                    earlyOverworldAndHudMatches == 4U &&
                     houseOfGalesMatches == 6U &&
                     !hooksReg.MenuTheme.UseGameTitleFont &&
                     !hooksReg.MenuTheme.UseGameOverlayTitleFont &&
@@ -14017,18 +14022,19 @@ int main() {
                 } else if (cf.Filename == "dynamic_resolution") {
                     hasDrs25 = (cf.Contents == "2.5\n");
                 } else if (cf.Filename == "deko3d_early_submit") {
-                    hasEarlySubmit64 = (cf.Contents == "64\n");
+                    hasEarlySubmit64 = (cf.Contents == "24\n");
                 }
             }
             Require(foundPostTune && hasNoEdgeAa && hasWave13dCas && hasCasFarZero && hasBloomTune &&
                         hasPostAoZero && hasPostBloomOne && hasPostGradeOne &&
                         hasFxaaSmaa && hasAniso8 && hasDrs25 && hasEarlySubmit64,
-                    "ALBW Wave 14 default configs include SMAA 1x (fxaa=2), 8x AF, DRS 2.5, early_submit=64, CBC post_ao=0, post_bloom=1, and crisp post_tune");
+                    "ALBW Wave 28Q default configs include SMAA 1x (fxaa=2), 8x AF, DRS 2.5, early_submit=24, CBC post_ao=0, post_bloom=1, and crisp post_tune");
             Require(kAlbwWave11MigrationMarker == ".albw_v3_wave11_tune" &&
                         kAlbwPostTuneMigrationMarker == ".albw_v4_wave13d_tune" &&
                         kAlbwWave14EarlySubmitMigrationMarker == ".albw_v5_wave14_early_submit" &&
-                        kAlbwWave28lPostTuneMigrationMarker == ".albw_v6_wave28l_cas",
-                    "Wave 11, Wave 13D, Wave 14, and Wave 28L migration markers are distinct");
+                        kAlbwWave28lPostTuneMigrationMarker == ".albw_v6_wave28l_cas" &&
+                        kAlbwWave28qEarlySubmitMigrationMarker == ".albw_v7_wave28q_early_submit",
+                    "Wave 11, Wave 13D, Wave 14, Wave 28L, and Wave 28Q migration markers are distinct");
 
             const auto readAll = [](const std::filesystem::path& p) {
                 std::ifstream in(p, std::ios::binary);
@@ -14120,6 +14126,20 @@ int main() {
                         std::filesystem::exists(dirWave13d / kAlbwWave14EarlySubmitMigrationMarker, ec) &&
                         std::filesystem::exists(dirWave13d / kAlbwWave28lPostTuneMigrationMarker, ec),
                     "Wave 13D install upgrades untouched post_tune (cas=0.16->0.09) and early_submit=0 to 64 while preserving user fxaa and post_ao");
+
+            // (c3) Wave 28L install (v3..v6 markers present, early_submit=64) migrates 64 -> 24 once
+            //      while preserving custom user early_submit (e.g. 0 or 32).
+            const auto dirWave28l = baseTmp / "legacy_wave28l";
+            std::filesystem::create_directories(dirWave28l, ec);
+            writeAll(dirWave28l / kAlbwWave11MigrationMarker, "1\n");
+            writeAll(dirWave28l / kAlbwPostTuneMigrationMarker, "1\n");
+            writeAll(dirWave28l / kAlbwWave14EarlySubmitMigrationMarker, "1\n");
+            writeAll(dirWave28l / kAlbwWave28lPostTuneMigrationMarker, "1\n");
+            writeAll(dirWave28l / "deko3d_early_submit", "64\n");
+            Require(MigrateAlbwPostTuneConfig(dirWave28l) &&
+                        readAll(dirWave28l / "deko3d_early_submit") == "24\n" &&
+                        std::filesystem::exists(dirWave28l / kAlbwWave28qEarlySubmitMigrationMarker, ec),
+                    "Wave 28L install upgrades untouched deko3d_early_submit=64 -> 24");
 
             // (d) Untouched v2 cas=0.22 and v1 pre-edgeaa migrate cleanly.
             const auto dirV2Legacy = baseTmp / "legacy_v2";

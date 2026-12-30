@@ -822,6 +822,7 @@ inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 160> kAlbwBoot
     {0xc8445cc4203cd909ULL, true, 128U, 128U, 11U, true, true},
     {0xa7e580459f29ceb5ULL, true, 256U, 256U, 13U, true, true},
     {0xd8373a57facba0eaULL, true, 512U, 1024U, 11U, true, true},
+    {0x6e6bee6b031136f8ULL, true, 512U, 1024U, 11U, true, true},
     {0x02c2342de2ea037dULL, true, 32U, 16U, 4U, true, true},
     {0x8ef4c0b2e5500442ULL, true, 64U, 64U, 4U, true, true},
     {0xca1f394e227d0582ULL, true, 64U, 64U, 13U, true, true},
@@ -879,10 +880,9 @@ inline constexpr std::array<StarboardCtr::BootPrewarmTextureSeed, 160> kAlbwBoot
     {0xee6cf4fd04f9f66cULL, true, 256U, 256U, 13U, false, false},
     {0xa5a732196b181e06ULL, true, 32U, 32U, 13U, false, false},
     {0x62a0835c6b52bf1cULL, true, 32U, 32U, 13U, false, false},
-    // Non-blocking USA regional font sheet and core gameplay HUD / menu UI
-    // seeds (UiTexture=true so large UI/font sheets keep 4096px streaming
-    // limits and skip 3D mipmaps without adding blocking boot latency):
-    {0x6e6bee6b031136f8ULL, true, 512U, 1024U, 11U, true, false},
+    // Non-blocking core gameplay HUD / menu UI seeds (UiTexture=true so large
+    // UI sheets keep 4096px streaming limits and skip 3D mipmaps without adding
+    // blocking boot latency; EUR & USA font sheets are blocking above):
     {0xd9a6a64144c355adULL, true, 256U, 512U, 13U, true, false},
     {0x92a2b9713bb69bc7ULL, true, 128U, 64U, 4U, true, false},
     {0x5c5c79aa0e866660ULL, true, 256U, 32U, 9U, true, false},
@@ -1015,7 +1015,7 @@ static_assert([]() constexpr {
         if (e.Hash == 0ULL || !isPow2(e.Width) || !isPow2(e.Height) || e.NativeFormat > 13U) {
             return false;
         }
-        if (i < 27U) {
+        if (i < 28U) {
             if (!e.UiTexture || !e.Blocking) {
                 return false;
             }
@@ -1030,8 +1030,8 @@ static_assert([]() constexpr {
             }
         }
     }
-    return blockingUiCount == 27U && blockingUiCount <= 64U;
-}(), "kAlbwBootPrewarmTextures must put 27 unique blocking UI seeds first followed by 133 unique non-blocking opening-room, UI/font/map, Blacksmith, Castle, Kakariko, and world seeds");
+    return blockingUiCount == 28U && blockingUiCount <= 64U;
+}(), "kAlbwBootPrewarmTextures must put 28 unique blocking UI seeds (including EUR & USA font sheets) first followed by 132 unique non-blocking opening-room, UI/map, Blacksmith, Castle, Kakariko, and world seeds");
 
 inline constexpr std::string_view kAlbwDefaultPostTune =
     "look=neutral vib=0.10 cas=0.09 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n";
@@ -1041,11 +1041,12 @@ inline constexpr std::string_view kAlbwDefaultDynamicResolution = "2.5\n";
 inline constexpr std::string_view kAlbwDefaultPostAo = "0\n";
 inline constexpr std::string_view kAlbwDefaultPostBloom = "1\n";
 inline constexpr std::string_view kAlbwDefaultPostGrade = "1\n";
-inline constexpr std::string_view kAlbwDefaultDeko3dEarlySubmit = "64\n";
+inline constexpr std::string_view kAlbwDefaultDeko3dEarlySubmit = "24\n";
 inline constexpr std::string_view kAlbwWave11MigrationMarker = ".albw_v3_wave11_tune";
 inline constexpr std::string_view kAlbwPostTuneMigrationMarker = ".albw_v4_wave13d_tune";
 inline constexpr std::string_view kAlbwWave14EarlySubmitMigrationMarker = ".albw_v5_wave14_early_submit";
 inline constexpr std::string_view kAlbwWave28lPostTuneMigrationMarker = ".albw_v6_wave28l_cas";
+inline constexpr std::string_view kAlbwWave28qEarlySubmitMigrationMarker = ".albw_v7_wave28q_early_submit";
 
 // One-time safe SD config migration:
 // - Wave 11 (.albw_v3_wave11_tune): updates untouched default post_ao (1 -> 0)
@@ -1074,6 +1075,7 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
         const auto wave13dMarkerPath = configDir / kAlbwPostTuneMigrationMarker;
         const auto wave14MarkerPath = configDir / kAlbwWave14EarlySubmitMigrationMarker;
         const auto wave28lMarkerPath = configDir / kAlbwWave28lPostTuneMigrationMarker;
+        const auto wave28qMarkerPath = configDir / kAlbwWave28qEarlySubmitMigrationMarker;
         const bool needWave11 = !std::filesystem::exists(wave11MarkerPath, ec);
         if (ec) {
             return false;
@@ -1090,7 +1092,11 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
         if (ec) {
             return false;
         }
-        if (!needWave11 && !needWave13d && !needWave14 && !needWave28l) {
+        const bool needWave28q = !std::filesystem::exists(wave28qMarkerPath, ec);
+        if (ec) {
+            return false;
+        }
+        if (!needWave11 && !needWave13d && !needWave14 && !needWave28l && !needWave28q) {
             return false;
         }
         const auto writeMarker = [](const std::filesystem::path& path) {
@@ -1244,6 +1250,21 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
                 }
             }
             writeMarker(wave28lMarkerPath);
+        }
+
+        if (needWave28q) {
+            // Upgrade untouched Wave 14 deko3d_early_submit (64) to 24 draws
+            // for prompt GM20B kickoff (eliminating early_tail_late on heavy scenes)
+            // while strictly preserving any custom user override (e.g. 0, 32).
+            const auto earlySubmitPath = configDir / "deko3d_early_submit";
+            if (readTrimmedFile(earlySubmitPath, trimmed) == 1 &&
+                (trimmed.empty() || trimmed == "64")) {
+                if (!writeText(earlySubmitPath, kAlbwDefaultDeko3dEarlySubmit)) {
+                    return false;
+                }
+                anyRewritten = true;
+            }
+            writeMarker(wave28qMarkerPath);
         }
 
         return anyRewritten;
