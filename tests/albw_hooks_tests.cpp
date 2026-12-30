@@ -538,7 +538,7 @@ void TestSignaturesAndRegionDetection() {
             "look=neutral vib=0.10 cas=0.09 casfar=0.0 bloom=0.10 bloomth=0.80 gi=0.16\n";
         Require(defaults.size() == 8U &&
                     defaults[0].Filename == "deko3d_aniso" && defaults[0].Contents == "8\n" &&
-                    defaults[1].Filename == "deko3d_early_submit" && defaults[1].Contents == "24\n" &&
+                    defaults[1].Filename == "deko3d_early_submit" && defaults[1].Contents == "40\n" &&
                     defaults[2].Filename == "dynamic_resolution" && defaults[2].Contents == "2.5\n" &&
                     defaults[3].Filename == "fxaa" && defaults[3].Contents == "2\n" &&
                     defaults[4].Filename == "post_ao" && defaults[4].Contents == "0\n" &&
@@ -14022,13 +14022,13 @@ int main() {
                 } else if (cf.Filename == "dynamic_resolution") {
                     hasDrs25 = (cf.Contents == "2.5\n");
                 } else if (cf.Filename == "deko3d_early_submit") {
-                    hasEarlySubmit64 = (cf.Contents == "24\n");
+                    hasEarlySubmit64 = (cf.Contents == "40\n");
                 }
             }
             Require(foundPostTune && hasNoEdgeAa && hasWave13dCas && hasCasFarZero && hasBloomTune &&
                         hasPostAoZero && hasPostBloomOne && hasPostGradeOne &&
                         hasFxaaSmaa && hasAniso8 && hasDrs25 && hasEarlySubmit64,
-                    "ALBW Wave 28Q default configs include SMAA 1x (fxaa=2), 8x AF, DRS 2.5, early_submit=24, CBC post_ao=0, post_bloom=1, and crisp post_tune");
+                    "ALBW Wave 28Q default configs include SMAA 1x (fxaa=2), 8x AF, DRS 2.5, early_submit=40, CBC post_ao=0, post_bloom=1, and crisp post_tune");
             Require(kAlbwWave11MigrationMarker == ".albw_v3_wave11_tune" &&
                         kAlbwPostTuneMigrationMarker == ".albw_v4_wave13d_tune" &&
                         kAlbwWave14EarlySubmitMigrationMarker == ".albw_v5_wave14_early_submit" &&
@@ -14137,9 +14137,9 @@ int main() {
             writeAll(dirWave28l / kAlbwWave28lPostTuneMigrationMarker, "1\n");
             writeAll(dirWave28l / "deko3d_early_submit", "64\n");
             Require(MigrateAlbwPostTuneConfig(dirWave28l) &&
-                        readAll(dirWave28l / "deko3d_early_submit") == "24\n" &&
+                        readAll(dirWave28l / "deko3d_early_submit") == "40\n" &&
                         std::filesystem::exists(dirWave28l / kAlbwWave28qEarlySubmitMigrationMarker, ec),
-                    "Wave 28L install upgrades untouched deko3d_early_submit=64 -> 24");
+                    "Wave 28L install upgrades untouched deko3d_early_submit=64 -> 40");
 
             // (d) Untouched v2 cas=0.22 and v1 pre-edgeaa migrate cleanly.
             const auto dirV2Legacy = baseTmp / "legacy_v2";

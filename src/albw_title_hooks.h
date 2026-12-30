@@ -1041,7 +1041,7 @@ inline constexpr std::string_view kAlbwDefaultDynamicResolution = "2.5\n";
 inline constexpr std::string_view kAlbwDefaultPostAo = "0\n";
 inline constexpr std::string_view kAlbwDefaultPostBloom = "1\n";
 inline constexpr std::string_view kAlbwDefaultPostGrade = "1\n";
-inline constexpr std::string_view kAlbwDefaultDeko3dEarlySubmit = "24\n";
+inline constexpr std::string_view kAlbwDefaultDeko3dEarlySubmit = "40\n";
 inline constexpr std::string_view kAlbwWave11MigrationMarker = ".albw_v3_wave11_tune";
 inline constexpr std::string_view kAlbwPostTuneMigrationMarker = ".albw_v4_wave13d_tune";
 inline constexpr std::string_view kAlbwWave14EarlySubmitMigrationMarker = ".albw_v5_wave14_early_submit";
@@ -1253,12 +1253,12 @@ inline bool MigrateAlbwPostTuneConfig(const std::filesystem::path& configDir) no
         }
 
         if (needWave28q) {
-            // Upgrade untouched Wave 14 deko3d_early_submit (64) to 24 draws
-            // for prompt GM20B kickoff (eliminating early_tail_late on heavy scenes)
+            // Upgrade untouched Wave 14 deko3d_early_submit (64) to 40 draws
+            // for prompt GM20B kickoff without mid-frame idle holes
             // while strictly preserving any custom user override (e.g. 0, 32).
             const auto earlySubmitPath = configDir / "deko3d_early_submit";
             if (readTrimmedFile(earlySubmitPath, trimmed) == 1 &&
-                (trimmed.empty() || trimmed == "64")) {
+                (trimmed.empty() || trimmed == "64" || trimmed == "24")) {
                 if (!writeText(earlySubmitPath, kAlbwDefaultDeko3dEarlySubmit)) {
                     return false;
                 }
